@@ -1375,9 +1375,12 @@ test-asm-update: $(TCG_MAPPER)
 # NOTES:
 #   * tcg_mapper is invoked WITHOUT -d here (unlike suites 2 and 3); the
 #     $(MAPPER_FLAGS) variable is deliberately NOT used by this suite.
-#   * helper_atomic_* cases get --qemu-aot-env-reg=aot on their tcg_mapper
-#     command (see HELPER_ATOMIC_* variables below).  All other cases run with
-#     no extra flags.
+#   * Cases matching HELPER_ENV_REG_GLOB get --qemu-aot-env-reg=aot on their
+#     tcg_mapper command.  The default pattern set covers the helper families
+#     that need the AOT env register:
+#         helper_atomic_*       helper_maskmov_xmm
+#         helper_vpgather*      helper_vpmaskmov*
+#     All other cases run with no extra flags.
 #   * qemu-x86_64 is a user-mode emulator: it returns the GUEST's exit status,
 #     which is routinely non-zero for these harnesses.  The authoritative
 #     success signal is the register dump in aot.log, NOT the process status.
@@ -1421,8 +1424,9 @@ test-asm-update: $(TCG_MAPPER)
 #   make test-helper HELPER_QEMU=/path/to/qemu-x86_64
 #   make test-helper HELPER_ELF_ADD_MAPS=/path/to/elf_add_maps
 #   make test-helper HELPER_QEMU_STRICT=1  # fail on non-zero qemu exit code
-#   make test-helper HELPER_ATOMIC_MAPPER_FLAGS=   # disable the atomic flag
-#   make test-helper ONLY=helper_atomic             # just the atomic cases
+#   make test-helper HELPER_ENV_REG_MAPPER_FLAGS=    # disable the flag
+#   make test-helper HELPER_ENV_REG_GLOB='helper_maskmov*'  # narrow the set
+#   make test-helper ONLY=helper_vpgather            # just one family
 #
 # The extra mapper flags are computed INSIDE the test-helper recipe, so they
 # also apply when the suite is run through `make test-san` (sanitized mapper)
@@ -1461,37 +1465,56 @@ HELPER_AOT_IMAGE     ?= example.aot
 HELPER_QEMU_STRICT ?= 0
 
 # --- per-case tcg_mapper flags ------------------------------------------------
-# The atomic helpers need to know which register holds the AOT runtime
+# These helper families need to know which register holds the AOT runtime
 # environment; without it tcg_mapper emits code for the wrong env register.
-# Every case whose basename matches HELPER_ATOMIC_GLOB therefore gets
-# HELPER_ATOMIC_MAPPER_FLAGS appended to its tcg_mapper command.
+# Every case whose basename matches HELPER_ENV_REG_GLOB therefore gets
+# HELPER_ENV_REG_MAPPER_FLAGS appended to its tcg_mapper command.
+#
+# Default pattern set (POSIX shell `case` alternatives, separated by '|'):
+#   helper_atomic_*     - all atomic helpers
+#   helper_maskmov_xmm  - the maskmov xmm helper (exact name)
+#   helper_vpgather*    - gather helpers,  e.g. helper_vpgatherdd_xmm
+#   helper_vpmaskmov*   - masked moves,   e.g. helper_vpmaskmovd_st_ymm
 #
 # Overrides (all usable from the make command line):
-#   HELPER_ATOMIC_MAPPER_FLAGS=                 disable for matching cases
-#   HELPER_ATOMIC_GLOB='helper_atomic_*'        which cases match; a POSIX
-#                                              shell `case` pattern, so '|'
-#                                              alternatives work too
-#   HELPER_MAPPER_EXTRA_ALL='--some-flag'       add flags to EVERY case
-#   HELPER_MAPPER_EXTRA_CASES='helper_atomic_foo' +
-#   HELPER_MAPPER_EXTRA_helper_atomic_foo=''    per-case REPLACE, e.g. clear
-#                                              the flag for one exceptional case
+#   HELPER_ENV_REG_MAPPER_FLAGS=                 disable for matching cases
+#   HELPER_ENV_REG_GLOB='helper_maskmov*'        replace the whole pattern set
+#   HELPER_MAPPER_EXTRA_ALL='--some-flag'        add flags to EVERY case
+#   HELPER_MAPPER_EXTRA_CASES='helper_vpgatherdd_xmm' +
+#   HELPER_MAPPER_EXTRA_helper_vpgatherdd_xmm=''  per-case REPLACE, e.g. clear
+#                                                 the flag for one exception
+#
+# Backward compatibility: HELPER_ATOMIC_GLOB / HELPER_ATOMIC_MAPPER_FLAGS were
+# the names used before the maskmov / vpgather / vpmaskmov families were added.
+# If the caller sets either one explicitly, it still takes effect (see below).
 #
 # The per-case variables REPLACE (not append to) the computed value, mirroring
 # suite 3's LLC_EXTRA_<case> mechanism.  They are only emitted for the names
 # explicitly listed in HELPER_MAPPER_EXTRA_CASES, so the generated shell stays
 # small.  NOTE: this suite never uses $(MAPPER_FLAGS) (-d); that belongs to
 # suites 2 and 3.
-HELPER_ATOMIC_GLOB         ?= helper_atomic_*
-HELPER_ATOMIC_MAPPER_FLAGS ?= --qemu-aot-env-reg=aot
-HELPER_MAPPER_EXTRA_ALL    ?=
-HELPER_MAPPER_EXTRA_CASES  ?=
+HELPER_ENV_REG_GLOB         ?= helper_atomic_*|helper_maskmov_xmm|helper_vpgather*|helper_vpmaskmov*
+HELPER_ENV_REG_MAPPER_FLAGS ?= --qemu-aot-env-reg=aot
+HELPER_MAPPER_EXTRA_ALL     ?=
+HELPER_MAPPER_EXTRA_CASES   ?=
 
-# An empty glob would expand to an invalid shell `case` pattern line.  Fold it
-# into a name that cannot match any case instead.  (`override` is needed because
-# a command-line assignment such as HELPER_ATOMIC_GLOB= wins over an ordinary
+# Honor the old variable names if the caller actually set them.  $(origin ...)
+# is "undefined" when a variable was never assigned, so the ?= defaults above
+# do not trigger this.  A plain := is enough: if the new name was ALSO given on
+# the command line, command-line precedence keeps the new value.
+ifneq ($(filter-out undefined,$(origin HELPER_ATOMIC_GLOB)),)
+HELPER_ENV_REG_GLOB := $(HELPER_ATOMIC_GLOB)
+endif
+ifneq ($(filter-out undefined,$(origin HELPER_ATOMIC_MAPPER_FLAGS)),)
+HELPER_ENV_REG_MAPPER_FLAGS := $(HELPER_ATOMIC_MAPPER_FLAGS)
+endif
+
+# An empty pattern would expand to an invalid shell `case` line.  Fold it into
+# a name that cannot match any case instead.  (`override` is needed because a
+# command-line assignment such as HELPER_ENV_REG_GLOB= wins over an ordinary
 # makefile assignment.)
-ifeq ($(strip $(HELPER_ATOMIC_GLOB)),)
-override HELPER_ATOMIC_GLOB := __helper_atomic_glob_disabled__
+ifeq ($(strip $(HELPER_ENV_REG_GLOB)),)
+override HELPER_ENV_REG_GLOB := __helper_env_reg_glob_disabled__
 endif
 
 # Shell snippet expanded inside the test-helper loop, where $$name is already
@@ -1500,12 +1523,12 @@ endif
 define HELPER_MAPPER_EXTRA_SH
 extra_mapper="$(HELPER_MAPPER_EXTRA_ALL)"; \
 case "$$name" in \
-	$(HELPER_ATOMIC_GLOB)) \
-		if [ -n "$(HELPER_ATOMIC_MAPPER_FLAGS)" ]; then \
+	$(HELPER_ENV_REG_GLOB)) \
+		if [ -n "$(HELPER_ENV_REG_MAPPER_FLAGS)" ]; then \
 			if [ -n "$$extra_mapper" ]; then \
-				extra_mapper="$$extra_mapper $(HELPER_ATOMIC_MAPPER_FLAGS)"; \
+				extra_mapper="$$extra_mapper $(HELPER_ENV_REG_MAPPER_FLAGS)"; \
 			else \
-				extra_mapper="$(HELPER_ATOMIC_MAPPER_FLAGS)"; \
+				extra_mapper="$(HELPER_ENV_REG_MAPPER_FLAGS)"; \
 			fi; \
 		fi ;; \
 esac; \
@@ -1547,7 +1570,8 @@ test-helper: $(TCG_MAPPER)
 	echo "elf_add_maps          : $(HELPER_ELF_ADD_MAPS)"; \
 	echo "aot image             : $(HELPER_AOT_PRE) -> $(HELPER_AOT_IMAGE)"; \
 	echo "qemu                  : $(HELPER_QEMU)"; \
-	echo "atomic mapper flags   : $(HELPER_ATOMIC_GLOB) -> $(HELPER_ATOMIC_MAPPER_FLAGS)"; \
+	echo "env-reg cases         : $(HELPER_ENV_REG_GLOB)"; \
+	echo "env-reg mapper flag   : $(HELPER_ENV_REG_MAPPER_FLAGS)"; \
 	echo "==================================================================="; \
 	rc=0; pass=0; fail=0; skip=0; \
 	for tir in $(HELPER_CASES); do \
