@@ -65,6 +65,9 @@ LLVMValueRef extract_from_scalable_vector(LLVMValueRef val, LLVMType ty, const c
 int get_target_arch(void);
 int mapper_use_scalable_vector(void);
 int clang_use_scalable_vector_for_arch(void);
+void setup_env_for_stack_switch(LLVMBuilderRef builder, StackAlloca *stack, const char *prefix);
+extern void LLVMSetQEMUAOTEnvRegMode(int);
+extern int  LLVMGetQEMUAOTEnvRegMode(void);
 
 #define GET_ALIGNMENT_FROM_TYPE(type)       (type <= LLVMInt64 ? 8 : 16)
 

@@ -7,6 +7,7 @@
 #include <string.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <getopt.h>
 #include <llvm-c/Core.h>
 #include <llvm-c/Target.h>
 #include <llvm-c/TargetMachine.h>
@@ -30,6 +31,23 @@
 #include "qemu_cpu_sizes.h"
 #include "mapper_call_debug.h"
 
+/*
+ * Exported by the patched LLVM tree that provides the LLVM command-line
+ * option --qemu-aot-env-reg=<mode>.
+ *
+ * If your LLVM C headers already declare these functions, build mapper.c with
+ * -DMAPPER_HAVE_QEMUAOT_ENV_REG_MODE_DECL to suppress these local prototypes.
+ * If the patched API uses another integer type, also define
+ * -DMAPPER_QEMUAOT_ENV_REG_MODE_TYPE=<type> when the local prototypes are used.
+ */
+#ifndef MAPPER_HAVE_QEMUAOT_ENV_REG_MODE_DECL
+#  ifndef MAPPER_QEMUAOT_ENV_REG_MODE_TYPE
+#    define MAPPER_QEMUAOT_ENV_REG_MODE_TYPE int
+#  endif
+void LLVMSetQEMUAOTEnvRegMode(MAPPER_QEMUAOT_ENV_REG_MODE_TYPE Mode);
+MAPPER_QEMUAOT_ENV_REG_MODE_TYPE LLVMGetQEMUAOTEnvRegMode(void);
+#endif
+
 #define LLVMNoInlineAttribute       32
 #define LLVMAlwaysInlineAttribute   3
 
@@ -42,6 +60,8 @@ char *g_output_path = NULL;
 
 /* Set by '-d': dump the mapped LLVM-IR module and stop before compilation */
 int g_dump_ir = 0;
+/* Set by '--qemu-aot-env-reg=aot': enable LLVM's QEMUAOT env-register mode */
+static int g_qemu_aot_env_reg_aot = 0;
 LLVMTargetMachineRef g_target_machine = NULL;
 LLVMModuleRef g_module = NULL;
 LLVMBuilderRef g_builder = NULL;
@@ -87,6 +107,25 @@ static int set_target_arch(const char *arg) {
 
 int get_target_arch(void) {
     return g_target_arch;
+}
+
+void setup_env_for_stack_switch(LLVMBuilderRef builder, StackAlloca *stack, const char *prefix) {
+    char var_name[32] = {0};
+    LLVMTypeRef asm_param_types[] = {get_llvm_type(LLVMInt64)};
+    LLVMTypeRef asm_function_type = LLVMFunctionType(LLVMVoidType(), asm_param_types, 1, 0);
+    char asm_string[128];
+    char constraint_string[128];
+    // Copy env to the reserved register
+    if (get_target_arch() == TARGET_ARCH_AARCH64) {
+        sprintf(asm_string, "mov x16, $0");
+        sprintf(constraint_string, "r,~{x16}");
+    } else {
+        sprintf(asm_string, "mv x7, $0");
+        sprintf(constraint_string, "r,~{x7}");
+    }
+    LLVMValueRef inline_asm = LLVMConstInlineAsm(asm_function_type, asm_string, constraint_string, /* has_side_effects */ 0, /* is_align_stack */ 0);
+    LLVMValueRef asm_param_list[] = {LLVMBuildPtrToInt(builder, stack->env, get_llvm_type(LLVMInt64), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "env"))};
+    BUILD_CALL2(builder, asm_function_type, inline_asm, asm_param_list, 1, "");
 }
 
 /* -------------------------------------------------------------------------
@@ -163,6 +202,31 @@ static int set_vector_kind(const char *arg) {
     }
     fprintf(stderr, "Error: unknown vector kind '%s' (supported: fixed, scalable, default)\n", arg);
     return -1;
+}
+
+/* Parse '--qemu-aot-env-reg=aot'.  Returns 0 on success, -1 on error. */
+static int set_qemu_aot_env_reg_mode(const char *arg) {
+    if (!arg || strcmp(arg, "aot") != 0) {
+        fprintf(stderr,
+                "Error: --qemu-aot-env-reg currently supports only 'aot' "
+                "(got '%s')\n", arg ? arg : "(null)");
+        return -1;
+    }
+    g_qemu_aot_env_reg_aot = 1;
+    return 0;
+}
+
+/*
+ * Apply the in-process LLVM command-line option before init_llvm() creates the
+ * target machine and before LLVMRunPasses() / LLVMTargetMachineEmitToFile()
+ * consult backend options.
+ */
+static void apply_qemu_aot_env_reg_mode(void) {
+    if (!g_qemu_aot_env_reg_aot) {
+        return;
+    }
+    LLVMSetQEMUAOTEnvRegMode(1);
+    assert(LLVMGetQEMUAOTEnvRegMode() == 1);
 }
 
 static inline void tbaa_tag(LLVMValueRef inst, const TBAA *t, TagType tag_ty) {
@@ -976,6 +1040,9 @@ static StackAlloca *setup_stack(TcgContext *ctx, LLVMValueRef F, FuncInstrList *
     }
     stack->env = get_env(F);
     stack->arg_last = LLVMGetParam(F, (LLVMCountParams(F) - 1));
+    if (g_qemu_aot_env_reg_aot) {
+        setup_env_for_stack_switch(g_builder, stack, "setup_stack");
+    }
     return stack;
 }
 
@@ -1064,7 +1131,9 @@ int handle_func(TcgContext *ctx, int is_external) {
 }
 
 void print_usage(const char *progname) {
-    fprintf(stderr, "Usage: %s [-d] [-t <arch>] [-v <kind>] [-h] <input.tir>\n", progname);
+    fprintf(stderr,
+            "Usage: %s [-d] [-t <arch>] [-v <kind>] "
+            "[--qemu-aot-env-reg=aot] [-h] <input.tir>\n", progname);
     fprintf(stderr, "  -d    Dump the mapped LLVM-IR module to stdout and exit without\n");
     fprintf(stderr, "        kicking off compilation (no passes, no object file)\n");
     fprintf(stderr, "  -t <arch>\n");
@@ -1078,6 +1147,11 @@ void print_usage(const char *progname) {
     fprintf(stderr, "        aarch64 -> fixed, riscv64 -> scalable.\n");
     fprintf(stderr, "        Currently resolving to: %s (for %s).\n",
             mapper_vector_kind_name(), target_arch_name(g_target_arch));
+    fprintf(stderr, "  --qemu-aot-env-reg=aot\n");
+    fprintf(stderr, "        Set the LLVM command-line option --qemu-aot-env-reg=aot\n");
+    fprintf(stderr, "        by calling LLVMSetQEMUAOTEnvRegMode(1) before LLVM init.\n");
+    fprintf(stderr, "        Currently: %s.\n",
+            g_qemu_aot_env_reg_aot ? "enabled" : "disabled");
     fprintf(stderr, "  -h    Print this help message\n");
 }
 
@@ -1154,7 +1228,7 @@ int init_llvm() {
         features = "+m,+a,+f,+d,+v";
     } else {
         default_triple = "aarch64-unknown-linux-gnu";
-        features = "+neon,+crypto";
+        features = "+neon,+crypto,-outline-atomics";
     }
     if (LLVMGetTargetFromTriple(default_triple, &target, &error_msg)) {
         fprintf(stderr, "Failed to get target from triple %s\n", error_msg);
@@ -1182,7 +1256,7 @@ int init_llvm() {
     g_attr_alwaysinline = LLVMCreateEnumAttribute(context, LLVMAlwaysInlineAttribute, 0);
     g_attr_nounwind = LLVMCreateEnumAttribute(context, LLVMGetEnumAttributeKindForName("nounwind", strlen("nounwind")), 0);
     const char *attr_key = "target-features";
-    const char *attr_value = (g_target_arch == TARGET_ARCH_RISCV64) ? "+m,+a,+f,+d,+v" : "+neon,+crypto";
+    const char *attr_value = (g_target_arch == TARGET_ARCH_RISCV64) ? "+m,+a,+f,+d,+v" : "+neon,+crypto,-outline-atomics";
     size_t attr_key_len = strlen(attr_key);
     size_t attr_value_len = strlen(attr_value);
     g_attr_target_features = LLVMCreateStringAttribute(context, attr_key, attr_key_len, attr_value, attr_value_len);
@@ -1301,12 +1375,21 @@ int main(int argc, char *argv[]) {
     int rc = 0;
     char *output_file = NULL;
     int opt = 0;
+    int long_index = 0;
+    enum {
+        OPT_QEMU_AOT_ENV_REG = 1000,
+    };
+    static const struct option long_options[] = {
+        {"qemu-aot-env-reg", required_argument, NULL, OPT_QEMU_AOT_ENV_REG},
+        {"help",             no_argument,       NULL, 'h'},
+        {NULL,               0,                 NULL, 0}
+    };
     if (argc < 1) {
         print_usage(argv[0]);
         rc = -1;
         goto exit;
     }
-    while ((opt = getopt(argc, argv, "dht:v:")) != -1) {
+    while ((opt = getopt_long(argc, argv, "dht:v:", long_options, &long_index)) != -1) {
         switch (opt) {
             case 'd':
                 /* Dump the mapped LLVM-IR module, skip compilation */
@@ -1323,6 +1406,14 @@ int main(int argc, char *argv[]) {
             case 'v':
                 /* Select fixed vs. scalable vectors (default: per-target) */
                 if (set_vector_kind(optarg) != 0) {
+                    print_usage(argv[0]);
+                    rc = -1;
+                    goto exit;
+                }
+                break;
+            case OPT_QEMU_AOT_ENV_REG:
+                /* --qemu-aot-env-reg=aot */
+                if (set_qemu_aot_env_reg_mode(optarg) != 0) {
                     print_usage(argv[0]);
                     rc = -1;
                     goto exit;
@@ -1382,6 +1473,9 @@ int main(int argc, char *argv[]) {
     }
     assert((p - g_output_path) < PATH_MAX);
     *p = '\0';
+
+    /* Apply --qemu-aot-env-reg=aot before any target-machine / pass setup. */
+    apply_qemu_aot_env_reg_mode();
 
     // Initialize LLVM target machine
     rc = init_llvm();

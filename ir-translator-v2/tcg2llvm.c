@@ -603,25 +603,6 @@ static LLVMBasicBlockRef get_bb(LLVMValueRef F, const char *name) {
     return NULL;
 }
 
-static void setup_env_for_stack_switch(LLVMBuilderRef builder, StackAlloca *stack, const char *prefix) {
-    char var_name[32] = {0};
-    LLVMTypeRef asm_param_types[] = {get_llvm_type(LLVMInt64)};
-    LLVMTypeRef asm_function_type = LLVMFunctionType(LLVMVoidType(), asm_param_types, 1, 0);
-    char asm_string[128];
-    char constraint_string[128];
-    // Copy env to the reserved register
-    if (get_target_arch() == TARGET_ARCH_AARCH64) {
-        sprintf(asm_string, "mov x16, $0");
-        sprintf(constraint_string, "r,~{x16}");
-    } else {
-        sprintf(asm_string, "mv x7, $0");
-        sprintf(constraint_string, "r,~{x7}");
-    }
-    LLVMValueRef inline_asm = LLVMConstInlineAsm(asm_function_type, asm_string, constraint_string, /* has_side_effects */ 0, /* is_align_stack */ 0);
-    LLVMValueRef asm_param_list[] = {LLVMBuildPtrToInt(builder, stack->env, get_llvm_type(LLVMInt64), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "env"))};
-    BUILD_CALL2(builder, asm_function_type, inline_asm, asm_param_list, 1, "");
-}
-
 void translate_div2(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca *stack, const UnifiedInstr *u, const char *prefix, LLVM_EXT_API ext_api, LLVM_BIN_API div_api, LLVM_BIN_API rem_api) {
     char var_name[32] = {0};
     LLVMType tcg_ty = get_operand_type(&u->operands[0]);

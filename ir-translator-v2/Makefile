@@ -1359,7 +1359,7 @@ test-asm-update: $(TCG_MAPPER)
 #     rm -rf tests/helper/out/scratch
 #     mkdir  tests/helper/out/scratch
 #     cp     tests/helper/<name>.tir tests/helper/out/scratch/
-#     ./tcg_mapper tests/helper/out/scratch/<name>.tir
+#     ./tcg_mapper [<extra flags>] tests/helper/out/scratch/<name>.tir
 #     ./scripts/native_link_obj.pl tests/helper/out/scratch
 #     cp     tests/helper/example tests/helper/out/scratch
 #     ./tools/elf_add_maps tests/helper/out/scratch/example.aot.pre \
@@ -1373,7 +1373,11 @@ test-asm-update: $(TCG_MAPPER)
 # there is no longer any aarch64/riscv64-specific script in this suite.
 #
 # NOTES:
-#   * tcg_mapper is invoked WITHOUT -d here (unlike suites 2 and 3).
+#   * tcg_mapper is invoked WITHOUT -d here (unlike suites 2 and 3); the
+#     $(MAPPER_FLAGS) variable is deliberately NOT used by this suite.
+#   * helper_atomic_* cases get --qemu-aot-env-reg=aot on their tcg_mapper
+#     command (see HELPER_ATOMIC_* variables below).  All other cases run with
+#     no extra flags.
 #   * qemu-x86_64 is a user-mode emulator: it returns the GUEST's exit status,
 #     which is routinely non-zero for these harnesses.  The authoritative
 #     success signal is the register dump in aot.log, NOT the process status.
@@ -1417,6 +1421,13 @@ test-asm-update: $(TCG_MAPPER)
 #   make test-helper HELPER_QEMU=/path/to/qemu-x86_64
 #   make test-helper HELPER_ELF_ADD_MAPS=/path/to/elf_add_maps
 #   make test-helper HELPER_QEMU_STRICT=1  # fail on non-zero qemu exit code
+#   make test-helper HELPER_ATOMIC_MAPPER_FLAGS=   # disable the atomic flag
+#   make test-helper ONLY=helper_atomic             # just the atomic cases
+#
+# The extra mapper flags are computed INSIDE the test-helper recipe, so they
+# also apply when the suite is run through `make test-san` (sanitized mapper)
+# or `make coverage` / `make cov-run` (coverage mapper) - no extra targets to
+# keep in sync.
 #
 # Artifacts (kept for inspection, cleaned by `make clean`):
 #   tests/helper/out/scratch/                     <- last case's working dir
@@ -1448,6 +1459,58 @@ HELPER_AOT_IMAGE     ?= example.aot
 # Set HELPER_QEMU_STRICT=1 to restore strict exit-code checking (useful when
 # debugging a QEMU build that crashes before writing the dump).
 HELPER_QEMU_STRICT ?= 0
+
+# --- per-case tcg_mapper flags ------------------------------------------------
+# The atomic helpers need to know which register holds the AOT runtime
+# environment; without it tcg_mapper emits code for the wrong env register.
+# Every case whose basename matches HELPER_ATOMIC_GLOB therefore gets
+# HELPER_ATOMIC_MAPPER_FLAGS appended to its tcg_mapper command.
+#
+# Overrides (all usable from the make command line):
+#   HELPER_ATOMIC_MAPPER_FLAGS=                 disable for matching cases
+#   HELPER_ATOMIC_GLOB='helper_atomic_*'        which cases match; a POSIX
+#                                              shell `case` pattern, so '|'
+#                                              alternatives work too
+#   HELPER_MAPPER_EXTRA_ALL='--some-flag'       add flags to EVERY case
+#   HELPER_MAPPER_EXTRA_CASES='helper_atomic_foo' +
+#   HELPER_MAPPER_EXTRA_helper_atomic_foo=''    per-case REPLACE, e.g. clear
+#                                              the flag for one exceptional case
+#
+# The per-case variables REPLACE (not append to) the computed value, mirroring
+# suite 3's LLC_EXTRA_<case> mechanism.  They are only emitted for the names
+# explicitly listed in HELPER_MAPPER_EXTRA_CASES, so the generated shell stays
+# small.  NOTE: this suite never uses $(MAPPER_FLAGS) (-d); that belongs to
+# suites 2 and 3.
+HELPER_ATOMIC_GLOB         ?= helper_atomic_*
+HELPER_ATOMIC_MAPPER_FLAGS ?= --qemu-aot-env-reg=aot
+HELPER_MAPPER_EXTRA_ALL    ?=
+HELPER_MAPPER_EXTRA_CASES  ?=
+
+# An empty glob would expand to an invalid shell `case` pattern line.  Fold it
+# into a name that cannot match any case instead.  (`override` is needed because
+# a command-line assignment such as HELPER_ATOMIC_GLOB= wins over an ordinary
+# makefile assignment.)
+ifeq ($(strip $(HELPER_ATOMIC_GLOB)),)
+override HELPER_ATOMIC_GLOB := __helper_atomic_glob_disabled__
+endif
+
+# Shell snippet expanded inside the test-helper loop, where $$name is already
+# set to the case basename.  Same shape as $(ASM_LLC_EXTRA_SH) in suite 3:
+# the calling recipe line supplies the trailing backslash continuation.
+define HELPER_MAPPER_EXTRA_SH
+extra_mapper="$(HELPER_MAPPER_EXTRA_ALL)"; \
+case "$$name" in \
+	$(HELPER_ATOMIC_GLOB)) \
+		if [ -n "$(HELPER_ATOMIC_MAPPER_FLAGS)" ]; then \
+			if [ -n "$$extra_mapper" ]; then \
+				extra_mapper="$$extra_mapper $(HELPER_ATOMIC_MAPPER_FLAGS)"; \
+			else \
+				extra_mapper="$(HELPER_ATOMIC_MAPPER_FLAGS)"; \
+			fi; \
+		fi ;; \
+esac; \
+$(foreach n,$(HELPER_MAPPER_EXTRA_CASES),if [ "$$name" = "$(n)" ]; then extra_mapper="$(HELPER_MAPPER_EXTRA_$(n))"; fi; )
+endef
 
 # Optional subset filter: make test-helper ONLY=punpckhbw
 ifeq ($(ONLY),)
@@ -1484,6 +1547,7 @@ test-helper: $(TCG_MAPPER)
 	echo "elf_add_maps          : $(HELPER_ELF_ADD_MAPS)"; \
 	echo "aot image             : $(HELPER_AOT_PRE) -> $(HELPER_AOT_IMAGE)"; \
 	echo "qemu                  : $(HELPER_QEMU)"; \
+	echo "atomic mapper flags   : $(HELPER_ATOMIC_GLOB) -> $(HELPER_ATOMIC_MAPPER_FLAGS)"; \
 	echo "==================================================================="; \
 	rc=0; pass=0; fail=0; skip=0; \
 	for tir in $(HELPER_CASES); do \
@@ -1503,7 +1567,11 @@ test-helper: $(TCG_MAPPER)
 	echo "FAIL: $$tir (could not stage .tir into scratch)"; \
 	fail=$$((fail+1)); rc=1; continue; \
 	fi; \
-	if ! $(TCG_MAPPER) "$(HELPER_SCRATCH)/$$name.tir" > "$(HELPER_OUT)/$$name.mapper.out" 2> "$(HELPER_OUT)/$$name.mapper.err"; then \
+	$(HELPER_MAPPER_EXTRA_SH) \
+	if [ -n "$$extra_mapper" ]; then \
+	echo "    tcg_mapper extra flags: $$extra_mapper"; \
+	fi; \
+	if ! $(TCG_MAPPER) $$extra_mapper "$(HELPER_SCRATCH)/$$name.tir" > "$(HELPER_OUT)/$$name.mapper.out" 2> "$(HELPER_OUT)/$$name.mapper.err"; then \
 	echo "FAIL: $$tir (tcg_mapper - see $(HELPER_OUT)/$$name.mapper.err)"; \
 	tail -n 20 "$(HELPER_OUT)/$$name.mapper.err"; \
 	fail=$$((fail+1)); rc=1; continue; \

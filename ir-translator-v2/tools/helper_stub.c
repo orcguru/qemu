@@ -1,4 +1,5 @@
 #include <stdint.h>
+__thread uintptr_t helper_retaddr;
 uintptr_t guest_base;
 unsigned cpuinfo;
 void helper_aaa() {}
