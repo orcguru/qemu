@@ -69,40 +69,59 @@
  *       3. .helpermap-derived name / HelperFuncs[].name
  *       4. symbol defined inside the image (bias + st_value, or
  *          bias + section-base + st_value for ET_REL)
- *       5. process globals guest_base / cpuinfo (weak externs, optionally
- *          dlsym(RTLD_DEFAULT, name))
+ *       5. process globals guest_base / cpuinfo / helper_retaddr
+ *          (weak externs, optionally dlsym(RTLD_DEFAULT, name))
  *       6. weak undefined -> 0; otherwise the load fails
  *
- *   * Process globals (no API change). The two QEMU host globals
- *       uintptr_t guest_base;
- *       unsigned  cpuinfo;
+ *   * Process globals (no API change). The three QEMU host globals
+ *       uintptr_t          guest_base;
+ *       unsigned           cpuinfo;
+ *       __thread uintptr_t helper_retaddr;
  *     are assumed to exist in the current process. When the loader is linked
  *     into the same binary, weak extern declarations bind to them directly.
  *     When they are only visible in the dynamic symbol table (dlopen'ed
  *     module, -rdynamic executable), compile with -DAOT_USE_DLSYM=1 and link
  *     the hosting program with -rdynamic (and -ldl on glibc < 2.34).
- *     Alternatively pass them explicitly as two extra HelperFuncs entries:
- *       { "guest_base", (uint64_t)&guest_base },
- *       { "cpuinfo",    (uint64_t)&cpuinfo    }
+ *     Alternatively pass them explicitly as HelperFuncs entries:
+ *       { "guest_base",     (uint64_t)&guest_base     },
+ *       { "cpuinfo",        (uint64_t)&cpuinfo        },
+ *       { "helper_retaddr", (uint64_t)&helper_retaddr }
  *     Define AOT_NO_PROCESS_GLOBALS=1 to disable the built-in weak/dlsym
  *     lookup and rely only on HelperFuncs for these names.
+ *     __tls_get_addr (used by general-dynamic TLS code) is resolved too.
  *
- *   * COPY relocations are supported. A pre-pass registers the copy address
- *     for each (symtab, symidx); the initial value is copied from the process
- *     global into the loaded image, and later references to that symbol
- *     resolve to the copy rather than to the original variable.
+ *   * helper_retaddr is a TLS variable. TLS relocations are resolved to
+ *     thread-independent values: TP-relative offset (TLS_TPREL / TLSDESC /
+ *     TPREL_* / IE GOT slots) and TLS module id + module-relative offset
+ *     (TLS_DTPMOD / TLS_DTPREL / GD GOT pairs). On glibc >= 2.34 the module
+ *     values come from dlinfo(); on older libcs build with -DAOT_USE_DLSYM=1
+ *     or a best-effort estimate is used. A *plain* (ABS64 / GLOB_DAT / GOT /
+ *     ... ) relocation against a TLS symbol binds to the address in the
+ *     loading thread; a warning is logged because that address is
+ *     thread-affine and is only correct when the AOT code runs on that thread.
+ *     COPY relocations against TLS symbols are rejected.
+ *
+ *   * COPY relocations are supported for non-TLS symbols. A pre-pass registers
+ *     the copy address for each (symtab, symidx); the initial value is copied
+ *     from the process global into the loaded image, and later references to
+ *     that symbol resolve to the copy rather than to the original variable.
  *
  *   * AArch64: ABS64/32/16, PREL64/32/16, GLOB_DAT, JUMP_SLOT, RELATIVE,
  *     IRELATIVE, COPY, ADR_PREL_LO21, ADR_PREL_PG_HI21(_NC), ADD_ABS_LO12_NC,
  *     LDST{8,16,32,64,128}_ABS_LO12_NC, JUMP26/CALL26 (with an out-of-range
- *     veneer), ADR_GOT_PAGE / LD64_GOT_LO12_NC (with generated GOT slots).
+ *     veneer), ADR_GOT_PAGE / LD64_GOT_LO12_NC (with generated GOT slots),
+ *     TLS_DTPMOD/DTPREL/TPREL/TLSDESC, TLSGD ADRP+ADD, TLSIE GOT page+lo12,
+ *     TLSLE ADD_TPREL / LDST*_TPREL_LO12.
  *   * RISC-V64: 32, 64, RELATIVE, JUMP_SLOT, IRELATIVE, COPY, 32_PCREL,
  *     BRANCH, JAL, CALL/CALL_PLT/PLT32, GOT_HI20,
  *     PCREL_HI20/LO12_I/LO12_S (with a HI20 cache), HI20/LO12_I/LO12_S,
- *     RVC_BRANCH, RVC_JUMP, RELAX(noop). Far JAL/CALL targets are redirected
- *     through a generated stub that tail-jumps to the real target.
- *   * TLS-only relocation types are reported as unsupported rather than being
- *     silently ignored.
+ *     RVC_BRANCH, RVC_JUMP, RELAX(noop), TLS_DTPMOD32/64, TLS_DTPREL32/64,
+ *     TLS_TPREL32/64, TLS_GOT_HI20, TLS_GD_HI20, TPREL_HI20/LO12_I/LO12_S/
+ *     ADD/I/S. Far JAL/CALL targets are redirected through a generated stub
+ *     that tail-jumps to the real target.
+ *   * Remaining TLS (TLSLD / MOVW_TPREL / TLSDESC call sequences) and TLS-only
+ *     relocation types are reported as unsupported rather than silently
+ *     ignored.
  *
  * ---------------------------------------------------------------------------
  * Notes / limits
@@ -114,6 +133,10 @@
  *   * R_*_IRELATIVE executes a resolver in the loaded image. That is only
  *     supported when the host architecture matches the ELF machine; on a
  *     foreign host the load fails with a clear message instead of crashing.
+ *   * TLS values assume the variable lives in the static TLS block of the main
+ *     program (the QEMU case). For a dlopen'ed module with dynamic TLS, TPREL
+ *     / DTPREL must come from that module; dlinfo() handles this on glibc.
+ *     Plain relocations against TLS symbols capture one thread's address.
  *   * A far JAL/BRANCH needs a stub within the instruction's branch range.
  *     Stubs live at the end of the single contiguous mapping, so this only
  *     matters for images larger than 1 MiB (JAL) or with very large text.
@@ -122,6 +145,7 @@
  *     -DAOT_USE_DLSYM=1 adds a dlfcn.h / dlsym lookup (and may require -ldl).
  *     -DAOT_FORCE_DLSYM=1 (with AOT_USE_DLSYM=1) skips the weak-extern path
  *       and uses dlsym only; useful when the loader is a separate .so.
+ *     -DAOT_NO_PROCESS_GLOBALS=1 disables the built-in weak/dlsym lookup.
  *     -DAOT_HELPERMAP_FORCE_LE=1 forces little-endian .helpermap records.
  *     -DAOT_STRICT_HELPER_NAMES=1 rejects a .helpermap id whose
  *     HelperFuncs[].name differs from the ELF symbol name.
@@ -130,6 +154,9 @@
  * ---------------------------------------------------------------------------
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -150,26 +177,72 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/*
+ * dlfcn.h provides dlsym() (opt-in) and dlinfo() TLS module introspection.
+ * Since glibc 2.34 dlopen/dlinfo live in libc, so TLS module information is
+ * available by default there; on older libcs build with -DAOT_USE_DLSYM=1
+ * (and -ldl where required) to get exact DTPMOD / DTPREL values.
+ */
+#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+#  if __GLIBC_PREREQ(2, 34)
+#    define AOT_AUTO_DLINFO 1
+#  endif
+#endif
 #if defined(AOT_USE_DLSYM) && !defined(AOT_NO_PROCESS_GLOBALS)
-#include <dlfcn.h>
-#ifndef RTLD_DEFAULT
-#define RTLD_DEFAULT ((void *)0)
+#  define AOT_HAVE_DLSYM 1
 #endif
+#if defined(AOT_HAVE_DLSYM) || defined(AOT_AUTO_DLINFO)
+#  include <dlfcn.h>
+#  ifndef RTLD_DEFAULT
+#  define RTLD_DEFAULT ((void *)0)
+#  endif
 #endif
+#if (defined(AOT_HAVE_DLSYM) || defined(AOT_AUTO_DLINFO)) && defined(__GLIBC__)
+#  define AOT_HAVE_DLINFO_TLS 1
+#endif
+
+/*
+ * The thread pointer turns a TLS address into a TP-relative offset. That
+ * offset is constant across threads for the static TLS block of the main
+ * program, which is exactly what TLS relocations need.
+ */
+#if defined(__has_builtin)
+#  if __has_builtin(__builtin_thread_pointer)
+#    define AOT_HAVE_THREAD_POINTER 1
+#  endif
+#elif defined(__GNUC__)
+#  define AOT_HAVE_THREAD_POINTER 1
+#endif
+static uintptr_t aot_thread_pointer(void)
+{
+#ifdef AOT_HAVE_THREAD_POINTER
+    return (uintptr_t)__builtin_thread_pointer();
+#else
+    return 0;
+#endif
+}
 
 /*
  * QEMU host globals that AOT code commonly references. They are declared
  * weak: if the loader is linked into a process that defines them, the
- * address is taken directly; otherwise the address is NULL and we fall back
- * to dlsym (when enabled) or to HelperFuncs entries with the same names.
+ * address is taken directly; otherwise we fall back to dlsym (when enabled)
+ * or to HelperFuncs entries with the same names.
  * A prior non-weak extern declaration from a project header is compatible.
+ *
+ * helper_retaddr is __thread. A weak *undefined* TLS symbol does not yield a
+ * NULL address: the linker resolves it to TP+0. process_global_addr() detects
+ * that case by comparing the address with the thread pointer.
  */
 #if !defined(AOT_NO_PROCESS_GLOBALS) && !defined(AOT_FORCE_DLSYM)
 extern uintptr_t guest_base;
 extern unsigned cpuinfo;
+extern __thread uintptr_t helper_retaddr;
+extern void *__tls_get_addr(void *);
 #if defined(__GNUC__) || defined(__clang__)
 #pragma weak guest_base
 #pragma weak cpuinfo
+#pragma weak helper_retaddr
+#pragma weak __tls_get_addr
 #endif
 #endif
 
@@ -209,7 +282,7 @@ enum {
 
     AOT_SHN_UNDEF = 0, AOT_SHN_LORESERVE = 0xff00,
     AOT_SHN_ABS = 0xfff1, AOT_SHN_COMMON = 0xfff2, AOT_SHN_XINDEX = 0xffff,
-    AOT_STB_WEAK = 2,
+    AOT_STB_WEAK = 2, AOT_STT_TLS = 6,
     AOT_PN_XNUM = 0xffff,
 
     AOT_DT_NULL = 0, AOT_DT_PLTRELSZ = 2, AOT_DT_STRTAB = 5,
@@ -236,6 +309,21 @@ enum {
     A64_LDST16_ABS_LO12_NC = 284, A64_LDST32_ABS_LO12_NC = 285,
     A64_LDST64_ABS_LO12_NC = 286, A64_LDST128_ABS_LO12_NC = 299,
     A64_ADR_GOT_PAGE = 311, A64_LD64_GOT_LO12_NC = 312,
+    /* TLS (instruction forms used by ET_REL / initial-exec / local-exec) */
+    A64_TLSGD_ADR_PAGE21 = 513, A64_TLSGD_ADD_LO12_NC = 514,
+    A64_TLSIE_ADR_GOTTPREL_PAGE21 = 541,
+    A64_TLSIE_LD64_GOTTPREL_LO12_NC = 542,
+    A64_TLSLE_ADD_TPREL_HI12 = 549, A64_TLSLE_ADD_TPREL_LO12 = 550,
+    A64_TLSLE_ADD_TPREL_LO12_NC = 551,
+    A64_TLSLE_LDST8_TPREL_LO12 = 552, A64_TLSLE_LDST8_TPREL_LO12_NC = 553,
+    A64_TLSLE_LDST16_TPREL_LO12 = 554, A64_TLSLE_LDST16_TPREL_LO12_NC = 555,
+    A64_TLSLE_LDST32_TPREL_LO12 = 556, A64_TLSLE_LDST32_TPREL_LO12_NC = 557,
+    A64_TLSLE_LDST64_TPREL_LO12 = 558, A64_TLSLE_LDST64_TPREL_LO12_NC = 559,
+    A64_TLSLE_LDST128_TPREL_LO12 = 570,
+    A64_TLSLE_LDST128_TPREL_LO12_NC = 571,
+    /* Dynamic TLS relocations */
+    A64_TLS_DTPMOD = 1028, A64_TLS_DTPREL = 1029,
+    A64_TLS_TPREL = 1030, A64_TLSDESC = 1031,
     A64_COPY = 1024, A64_GLOB_DAT = 1025, A64_JUMP_SLOT = 1026,
     A64_RELATIVE = 1027, A64_IRELATIVE = 1032
 };
@@ -243,10 +331,19 @@ enum {
 /* RISC-V relocation numbers (elf.h) */
 enum {
     RV_NONE = 0, RV_32 = 1, RV_64 = 2, RV_RELATIVE = 3, RV_COPY = 4,
-    RV_JUMP_SLOT = 5, RV_BRANCH = 16, RV_JAL = 17, RV_CALL = 18,
-    RV_CALL_PLT = 19, RV_GOT_HI20 = 20, RV_PCREL_HI20 = 23,
+    RV_JUMP_SLOT = 5,
+    RV_TLS_DTPMOD32 = 6, RV_TLS_DTPMOD64 = 7,
+    RV_TLS_DTPREL32 = 8, RV_TLS_DTPREL64 = 9,
+    RV_TLS_TPREL32 = 10, RV_TLS_TPREL64 = 11,
+    RV_BRANCH = 16, RV_JAL = 17, RV_CALL = 18,
+    RV_CALL_PLT = 19, RV_GOT_HI20 = 20,
+    RV_TLS_GOT_HI20 = 21, RV_TLS_GD_HI20 = 22,
+    RV_PCREL_HI20 = 23,
     RV_PCREL_LO12_I = 24, RV_PCREL_LO12_S = 25, RV_HI20 = 26,
-    RV_LO12_I = 27, RV_LO12_S = 28, RV_RVC_BRANCH = 44, RV_RVC_JUMP = 45,
+    RV_LO12_I = 27, RV_LO12_S = 28,
+    RV_TPREL_HI20 = 29, RV_TPREL_LO12_I = 30, RV_TPREL_LO12_S = 31,
+    RV_TPREL_ADD = 32, RV_TPREL_I = 49, RV_TPREL_S = 50,
+    RV_RVC_BRANCH = 44, RV_RVC_JUMP = 45,
     RV_RELAX = 51, RV_32_PCREL = 57, RV_IRELATIVE = 58, RV_PLT32 = 59
 };
 
@@ -334,12 +431,14 @@ typedef struct {
     uint64_t veneer_cur, veneer_end;
     HiCache *hicache; size_t nhicache, caphicache;
     GotSlot *gots; size_t ngots, capgots;
+    GotSlot *tls_ie_gots; size_t ntls_ie_gots, captls_ie_gots;
+    GotSlot *tls_gd_gots; size_t ntls_gd_gots, captls_gd_gots;
     CopyReloc *copies; size_t ncopies, capcopies;
 
     size_t funcsec, helper_sec, textsec;
     uint64_t func_addr, code_addr;
-    int textrel;
-    size_t nreloc, nhelper_hits, nprocess_hits, nstubs;
+    int textrel, tls_plain_warned;
+    size_t nreloc, nhelper_hits, nprocess_hits, nstubs, ntls_hits;
 
     helper_func_t *helpers; size_t nhelpers;
 } Aot;
@@ -607,6 +706,11 @@ static uint64_t sym_size(Aot *a, const SymTab *t, uint32_t idx)
     const uint8_t *s = sym_at(t, idx);
     return s ? u64(a, s + 16) : 0;
 }
+static int sym_is_tls(const SymTab *t, uint32_t idx)
+{
+    const uint8_t *s = sym_at(t, idx);
+    return s && (s[4] & 0xfu) == AOT_STT_TLS;
+}
 static int sym_defined(Aot *a, const SymTab *t, uint32_t idx, uint64_t *out)
 {
     const uint8_t *s = sym_at(t, idx);
@@ -649,10 +753,15 @@ static uint64_t name_addr(Aot *a, const char *name)
 }
 
 /*
- * Resolve the two QEMU host globals that live in the current process.
+ * Resolve the QEMU host globals that live in the current process.
  * Weak externs cover the normal "loader linked into QEMU" case; dlsym is an
  * optional fallback for -rdynamic / dlopen'ed hosts. An explicit
  * HelperFuncs[] entry with the same name is checked earlier and wins.
+ *
+ * A weak undefined TLS symbol does not produce NULL: it resolves to TP+0.
+ * Comparing the address with the thread pointer detects that case, so a
+ * missing helper_retaddr is reported as unresolved instead of silently
+ * binding to the TCB.
  */
 static uint64_t process_global_addr(Aot *a, const char *nm)
 {
@@ -667,10 +776,21 @@ static uint64_t process_global_addr(Aot *a, const char *nm)
         uintptr_t p = (uintptr_t)&cpuinfo;
         if (p) return (uint64_t)p;
     }
+    if (!strcmp(nm, "helper_retaddr")) {
+        uintptr_t p = (uintptr_t)&helper_retaddr;
+        uintptr_t tp = aot_thread_pointer();
+        if (p && (!tp || p != tp)) return (uint64_t)p;
+    }
+    if (!strcmp(nm, "__tls_get_addr")) {
+        uintptr_t p = (uintptr_t)&__tls_get_addr;
+        if (p) return (uint64_t)p;
+    }
 #endif
-#if defined(AOT_USE_DLSYM)
+#if defined(AOT_HAVE_DLSYM)
     {
-        int allowed = (!strcmp(nm, "guest_base") || !strcmp(nm, "cpuinfo"));
+        int allowed = (!strcmp(nm, "guest_base") || !strcmp(nm, "cpuinfo") ||
+                       !strcmp(nm, "helper_retaddr") ||
+                       !strcmp(nm, "__tls_get_addr"));
 #ifdef AOT_DLSYM_ANY_SYMBOL
         allowed = 1;
 #endif
@@ -737,7 +857,8 @@ static size_t copy_reloc_size(Aot *a, const SymTab *st, uint32_t symidx)
     const char *nm = sym_name(a, st, symidx);
     uint64_t sz = sym_size(a, st, symidx);
     if (!sz) {
-        if (!strcmp(nm, "guest_base")) sz = sizeof(uintptr_t);
+        if (!strcmp(nm, "guest_base") || !strcmp(nm, "helper_retaddr"))
+            sz = sizeof(uintptr_t);
         else if (!strcmp(nm, "cpuinfo")) sz = sizeof(unsigned);
     }
     if (sz > (uint64_t)SIZE_MAX || sz > (1ULL << 20)) {
@@ -883,7 +1004,8 @@ static int resolve_source(Aot *a, const SymTab *st, uint32_t symidx,
         if (pg) {
             *S = pg;
             ++a->nprocess_hits;
-            alog(a, "process global '%s' -> 0x%" PRIx64, nm, pg);
+            alog(a, "process global '%s'%s -> 0x%" PRIx64, nm,
+                 sym_is_tls(st, symidx) ? " (TLS)" : "", pg);
             return 0;
         }
     }
@@ -968,6 +1090,48 @@ static uint64_t got_slot(Aot *a, uint32_t symidx, uint64_t target)
     return slot;
 }
 
+/* TLS GOT entries: an 8-byte initial-exec slot (TP-relative offset) or a
+   16-byte general-dynamic pair { module id, DTPREL }. They are kept separate
+   from the ordinary GOT so a symbol cannot share a plain and a TLS entry. */
+static uint64_t tls_got_slot(Aot *a, uint32_t symidx, uint64_t v1,
+                             uint64_t v2, int pair)
+{
+    GotSlot **arr = pair ? &a->tls_gd_gots : &a->tls_ie_gots;
+    size_t *n  = pair ? &a->ntls_gd_gots : &a->ntls_ie_gots;
+    size_t *cap = pair ? &a->captls_gd_gots : &a->captls_ie_gots;
+    for (size_t i = 0; i < *n; ++i)
+        if ((*arr)[i].symidx == symidx) return (*arr)[i].addr;
+    if (*n == *cap) {
+        size_t nc = *cap ? *cap * 2 : 16;
+        GotSlot *p = (GotSlot *)realloc(*arr, nc * sizeof *p);
+        if (!p) return 0;
+        *arr = p; *cap = nc;
+    }
+    size_t sz = pair ? 16 : 8;
+    uint64_t slot = alloc_space(a, sz, 8);
+    if (!slot) return 0;
+    uint8_t *m = mptr(a, slot, sz);
+    if (!m) return 0;
+    w64(a, m, v1);
+    if (pair) w64(a, m + 8, v2);
+    (*arr)[*n].symidx = symidx;
+    (*arr)[*n].addr = slot;
+    ++*n;
+    return slot;
+}
+
+/* Paired LO12 relocations carry symidx 0; use the most recent TLS slot. */
+static uint64_t tls_slot_lookup(Aot *a, uint32_t symidx, int pair)
+{
+    GotSlot *arr = pair ? a->tls_gd_gots : a->tls_ie_gots;
+    size_t n = pair ? a->ntls_gd_gots : a->ntls_ie_gots;
+    if (symidx) {
+        for (size_t i = 0; i < n; ++i)
+            if (arr[i].symidx == symidx) return arr[i].addr;
+    }
+    return n ? arr[n - 1].addr : 0;
+}
+
 static void hicache_put(Aot *a, uint64_t key, int64_t val)
 {
     if (a->nhicache == a->caphicache) {
@@ -1026,6 +1190,16 @@ static int a64_patch_lo12(Aot *a, uint64_t P, uint64_t T, int scale, int is_add)
         imm = (uint32_t)(lo / (uint64_t)scale);
     }
     w32(a, m, (insn & ~(0xfffu << 10)) | (imm << 10));
+    return 0;
+}
+
+/* Patch an AArch64 ADD immediate (TLSLE ADD_TPREL_*): bits 21:10. */
+static int a64_patch_add_imm(Aot *a, uint64_t P, uint32_t imm12)
+{
+    uint8_t *m = mptr(a, P, 4);
+    if (!m) return -1;
+    uint32_t insn = u32(a, m);
+    w32(a, m, (insn & ~(0xfffu << 10)) | ((imm12 & 0xfffu) << 10));
     return 0;
 }
 
@@ -1124,6 +1298,288 @@ static int call_irelative_value(Aot *a, uint64_t resolver, uint64_t *out)
     return 0;
 }
 
+/* ---------------------------------------------------------------- TLS -- */
+
+/* Which relocation types carry TLS semantics for this ELF machine. */
+static int is_tls_reloc(const Aot *a, uint32_t type)
+{
+    if (a->eh.machine == AOT_EM_AARCH64)
+        return (type >= 512 && type <= 571) ||
+               (type >= A64_TLS_DTPMOD && type <= A64_TLSDESC);
+    if (a->eh.machine == AOT_EM_RISCV)
+        return (type >= RV_TLS_DTPMOD32 && type <= RV_TLS_TPREL64) ||
+               type == RV_TLS_GOT_HI20 || type == RV_TLS_GD_HI20 ||
+               (type >= RV_TPREL_HI20 && type <= RV_TPREL_ADD) ||
+               type == RV_TPREL_I || type == RV_TPREL_S;
+    return 0;
+}
+
+/*
+ * An AArch64 TLSDESC entry is { resolver, arg }. The resolver is called with
+ * the descriptor address in x0 and must return the offset from the thread
+ * pointer in x0. Storing the (thread-independent) TP-relative offset in arg
+ * keeps this correct on every thread, unlike capturing one thread's address.
+ */
+struct aot_tlsdesc { uint64_t (*resolver)(void *); uint64_t arg; };
+
+static uint64_t aot_tlsdesc_resolver(void *desc)
+{
+    const struct aot_tlsdesc *d = (const struct aot_tlsdesc *)desc;
+    return d ? d->arg : 0;
+}
+
+static uint64_t aot_tlsdesc_fn_value(void)
+{
+    uint64_t (*fn)(void *) = aot_tlsdesc_resolver;
+    uint64_t v = 0;
+    memcpy(&v, &fn, sizeof fn < sizeof v ? sizeof fn : sizeof v);
+    return v;
+}
+
+typedef struct {
+    int64_t  tpoff;                 /* &var - TP (thread-independent)        */
+    uint64_t modid;                 /* TLS module id                         */
+    int64_t  dtprel;                /* offset inside the module TLS block    */
+} TlsVals;
+
+/*
+ * Derive TLS relocation values from the address resolved for the loading
+ * thread. tpoff is exact for static TLS; modid/dtprel come from dlinfo()
+ * when available (glibc >= 2.34 by default, or -DAOT_USE_DLSYM=1), otherwise
+ * a documented best-effort estimate is used.
+ */
+static int tls_values(Aot *a, const char *nm, uint64_t base, TlsVals *v)
+{
+    uintptr_t tp = aot_thread_pointer();
+    memset(v, 0, sizeof *v);
+    if (!tp || !base) {
+        alog(a, "error: TLS symbol '%s' needs a thread pointer and a source "
+                "address (base 0x%" PRIx64 ")", nm, base);
+        return -1;
+    }
+    v->tpoff = (int64_t)(base - tp);
+    v->modid = 1;                   /* main program in glibc static TLS */
+    int exact = 0;
+#if defined(AOT_HAVE_DLINFO_TLS)
+    {
+        void *h = dlopen(NULL, RTLD_NOW | RTLD_NOLOAD);
+        size_t mid = 0;
+        void *data = NULL;
+        if (h && dlinfo(h, RTLD_DI_TLS_MODID, &mid) == 0) {
+            v->modid = (uint64_t)mid;
+            exact = 1;
+        }
+        if (h && dlinfo(h, RTLD_DI_TLS_DATA, &data) == 0 && data)
+            v->dtprel = (int64_t)(base - (uintptr_t)data);
+        else
+            exact = 0;
+    }
+#endif
+    if (!exact) {
+        /* TLS variant II (x86) keeps the block below TP; variant I
+           (AArch64 / RISC-V / ARM) keeps it above TP. The TCB is two words. */
+#if defined(__x86_64__) || defined(__i386__)
+        v->dtprel = v->tpoff + (int64_t)(2 * sizeof(uintptr_t));
+#else
+        v->dtprel = v->tpoff - (int64_t)(2 * sizeof(uintptr_t));
+#endif
+        alog(a, "warning: TLS DTPREL for '%s' is estimated; build with "
+                "-DAOT_USE_DLSYM=1 on glibc < 2.34 for exact module values", nm);
+    }
+    alog(a, "TLS '%s': tpoff=%" PRId64 " modid=%" PRIu64 " dtprel=%" PRId64,
+         nm, v->tpoff, v->modid, v->dtprel);
+    ++a->ntls_hits;
+    return 0;
+}
+
+static int apply_tls_reloc(Aot *a, uint64_t P, uint64_t r_off, uint32_t type,
+                           uint32_t symidx, int64_t A, const SymTab *st)
+{
+    /*
+     * Paired LO12 / ADD relocations carry no symbol (symidx == 0): their
+     * addend points at the matching HI20, and the GOT slot was allocated by
+     * that HI20. Handle them before resolve_source()/tls_values().
+     */
+    if (symidx == 0) {
+        if (a->eh.machine == AOT_EM_RISCV &&
+            (type == RV_TPREL_LO12_I || type == RV_TPREL_LO12_S)) {
+            int64_t d;
+            uint8_t *lm = mptr(a, P, 4);
+            if (!lm) return -1;
+            if (!hicache_get(a, (uint64_t)A, &d)) {
+                alog(a, "error: TPREL_LO12 at 0x%" PRIx64 " has no matching "
+                        "TPREL_HI20 (addend %" PRId64 ")", P, A);
+                return -1;
+            }
+            uint32_t lo = (uint32_t)d & 0xfffu;
+            if (type == RV_TPREL_LO12_I) w32(a, lm, rv_i_set(u32(a, lm), lo));
+            else                         w32(a, lm, rv_s_set(u32(a, lm), lo));
+            return 0;
+        }
+        if (a->eh.machine == AOT_EM_RISCV && type == RV_TPREL_ADD)
+            return 0;               /* add a0, a0, tp is already encoded */
+        if (a->eh.machine == AOT_EM_AARCH64 &&
+            (type == A64_TLSGD_ADD_LO12_NC ||
+             type == A64_TLSIE_LD64_GOTTPREL_LO12_NC)) {
+            int pair = (type == A64_TLSGD_ADD_LO12_NC);
+            uint64_t slot = tls_slot_lookup(a, 0, pair);
+            if (!slot) {
+                alog(a, "error: TLS LO12 relocation %u at 0x%" PRIx64
+                        " has no matching GOT slot", type, P);
+                return -1;
+            }
+            int rc = pair ? a64_patch_lo12(a, P, slot, 1, 1)
+                          : a64_patch_lo12(a, P, slot, 8, 0);
+            if (rc != 0) {
+                alog(a, "error: TLS relocation %u overflow at 0x%" PRIx64,
+                     type, P);
+                return -1;
+            }
+            return 0;
+        }
+    }
+
+    const char *nm = sym_name(a, st, symidx);
+    uint64_t base = 0;
+    int weak = 0;
+    if (resolve_source(a, st, symidx, &base, &weak) != 0) return -1;
+    TlsVals v;
+    if (tls_values(a, nm, base, &v) != 0) return -1;
+    uint8_t *m = mptr(a, P, 8);
+    if (!m) {
+        alog(a, "error: TLS relocation target 0x%" PRIx64 " is outside the image", P);
+        return -1;
+    }
+    uint64_t tp = (uint64_t)v.tpoff;
+
+    if (a->eh.machine == AOT_EM_AARCH64) {
+        switch (type) {
+        case A64_TLS_DTPMOD: w64(a, m, v.modid + (uint64_t)A); return 0;
+        case A64_TLS_DTPREL: w64(a, m, (uint64_t)(v.dtprel + A)); return 0;
+        case A64_TLS_TPREL:  w64(a, m, tp + (uint64_t)A); return 0;
+        case A64_TLSDESC: {
+            uint8_t *d = mptr(a, P, 16);
+            if (!d) {
+                alog(a, "error: TLSDESC at 0x%" PRIx64 " needs 16 bytes", P);
+                return -1;
+            }
+            uint64_t fn = aot_tlsdesc_fn_value();
+            memcpy(d, &fn, 8);
+            memcpy(d + 8, &tp, 8);       /* host byte order: host executes it */
+            alog(a, "TLSDESC '%s': resolver 0x%" PRIx64 ", tpoff %" PRId64,
+                 nm, fn, v.tpoff);
+            return 0;
+        }
+        case A64_TLSGD_ADR_PAGE21: case A64_TLSIE_ADR_GOTTPREL_PAGE21: {
+            uint64_t slot = (type == A64_TLSGD_ADR_PAGE21)
+                ? tls_got_slot(a, symidx, v.modid, (uint64_t)v.dtprel, 1)
+                : tls_got_slot(a, symidx, tp, 0, 0);
+            if (!slot || a64_patch_adr(a, P, slot, 1) != 0) goto overflow;
+            return 0;
+        }
+        case A64_TLSGD_ADD_LO12_NC: {
+            uint64_t slot = tls_got_slot(a, symidx, v.modid,
+                                         (uint64_t)v.dtprel, 1);
+            if (!slot || a64_patch_lo12(a, P, slot, 1, 1) != 0) goto overflow;
+            return 0;
+        }
+        case A64_TLSIE_LD64_GOTTPREL_LO12_NC: {
+            uint64_t slot = tls_got_slot(a, symidx, tp, 0, 0);
+            if (!slot || a64_patch_lo12(a, P, slot, 8, 0) != 0) goto overflow;
+            return 0;
+        }
+        case A64_TLSLE_ADD_TPREL_HI12:
+            if (a64_patch_add_imm(a, P, (uint32_t)((tp >> 12) & 0xfff)) != 0)
+                goto overflow;
+            return 0;
+        case A64_TLSLE_ADD_TPREL_LO12: case A64_TLSLE_ADD_TPREL_LO12_NC:
+            if (a64_patch_add_imm(a, P, (uint32_t)(tp & 0xfff)) != 0)
+                goto overflow;
+            return 0;
+        case A64_TLSLE_LDST8_TPREL_LO12: case A64_TLSLE_LDST8_TPREL_LO12_NC: {
+            if (a64_patch_lo12(a, P, tp, 1, 0) != 0) goto overflow;
+            return 0;
+        }
+        case A64_TLSLE_LDST16_TPREL_LO12: case A64_TLSLE_LDST16_TPREL_LO12_NC: {
+            if (a64_patch_lo12(a, P, tp, 2, 0) != 0) goto overflow;
+            return 0;
+        }
+        case A64_TLSLE_LDST32_TPREL_LO12: case A64_TLSLE_LDST32_TPREL_LO12_NC: {
+            if (a64_patch_lo12(a, P, tp, 4, 0) != 0) goto overflow;
+            return 0;
+        }
+        case A64_TLSLE_LDST64_TPREL_LO12: case A64_TLSLE_LDST64_TPREL_LO12_NC: {
+            if (a64_patch_lo12(a, P, tp, 8, 0) != 0) goto overflow;
+            return 0;
+        }
+        case A64_TLSLE_LDST128_TPREL_LO12:
+        case A64_TLSLE_LDST128_TPREL_LO12_NC: {
+            if (a64_patch_lo12(a, P, tp, 16, 0) != 0) goto overflow;
+            return 0;
+        }
+        default:
+            alog(a, "error: unsupported AArch64 TLS relocation %u for '%s' "
+                    "(TLSLD / MOVW_TPREL / TLSDESC call sequences are not "
+                    "implemented)", type, nm);
+            return -1;
+        }
+    } else {
+        switch (type) {
+        case RV_TLS_DTPMOD32: w32(a, m, (uint32_t)(v.modid + (uint64_t)A)); return 0;
+        case RV_TLS_DTPMOD64: w64(a, m, v.modid + (uint64_t)A); return 0;
+        case RV_TLS_DTPREL32: w32(a, m, (uint32_t)(v.dtprel + A)); return 0;
+        case RV_TLS_DTPREL64: w64(a, m, (uint64_t)(v.dtprel + A)); return 0;
+        case RV_TLS_TPREL32:  w32(a, m, (uint32_t)(v.tpoff + A)); return 0;
+        case RV_TLS_TPREL64:  w64(a, m, (uint64_t)(v.tpoff + A)); return 0;
+        case RV_TLS_GOT_HI20: case RV_TLS_GD_HI20: {
+            uint64_t slot = (type == RV_TLS_GD_HI20)
+                ? tls_got_slot(a, symidx, v.modid, (uint64_t)v.dtprel, 1)
+                : tls_got_slot(a, symidx, tp, 0, 0);
+            if (!slot) goto overflow;
+            int64_t d = (int64_t)(slot - P);
+            if (!fits(d, 32)) goto overflow;
+            uint32_t hi = (uint32_t)((d + 0x800) >> 12) & 0xfffffu;
+            w32(a, m, rv_u_set(u32(a, m), hi));
+            hicache_put(a, r_off, d);
+            return 0;
+        }
+        case RV_TPREL_HI20: {
+            int64_t d = v.tpoff;
+            if (!fits(d, 32)) goto overflow;
+            uint32_t hi = (uint32_t)((d + 0x800) >> 12) & 0xfffffu;
+            w32(a, m, rv_u_set(u32(a, m), hi));
+            hicache_put(a, r_off, d);
+            return 0;
+        }
+        case RV_TPREL_LO12_I: case RV_TPREL_LO12_S: {
+            int64_t d;
+            if (!hicache_get(a, (uint64_t)A, &d)) {
+                alog(a, "error: TPREL_LO12 at 0x%" PRIx64 " has no matching "
+                        "TPREL_HI20 (addend %" PRId64 ")", P, A);
+                return -1;
+            }
+            uint32_t lo = (uint32_t)d & 0xfffu;
+            if (type == RV_TPREL_LO12_I) w32(a, m, rv_i_set(u32(a, m), lo));
+            else                         w32(a, m, rv_s_set(u32(a, m), lo));
+            return 0;
+        }
+        case RV_TPREL_ADD: return 0;   /* add a0, a0, tp is already encoded */
+        case RV_TPREL_I:
+            w32(a, m, rv_i_set(u32(a, m), (uint32_t)tp & 0xfffu)); return 0;
+        case RV_TPREL_S:
+            w32(a, m, rv_s_set(u32(a, m), (uint32_t)tp & 0xfffu)); return 0;
+        default:
+            alog(a, "error: unsupported RISC-V TLS relocation %u for '%s'",
+                 type, nm);
+            return -1;
+        }
+    }
+overflow:
+    alog(a, "error: TLS relocation %u overflow at 0x%" PRIx64 " (symbol %u)",
+         type, P, symidx);
+    return -1;
+}
+
 /* ------------------------------------------------------- one relocation -- */
 
 static int apply_reloc(Aot *a, uint64_t P, uint64_t r_off, uint32_t type,
@@ -1172,6 +1628,11 @@ static int apply_reloc(Aot *a, uint64_t P, uint64_t r_off, uint32_t type,
         const char *nm = sym_name(a, st, symidx);
         uint64_t src = 0;
         int weak = 0;
+        if (sym_is_tls(st, symidx)) {
+            alog(a, "error: COPY relocation for TLS symbol '%s' is not supported",
+                 nm);
+            return -1;
+        }
         if (resolve_source(a, st, symidx, &src, &weak) != 0) return -1;
         if (!src) {
             alog(a, "error: COPY relocation for '%s' has no source address", nm);
@@ -1206,7 +1667,18 @@ static int apply_reloc(Aot *a, uint64_t P, uint64_t r_off, uint32_t type,
         return 0;
     }
 
+    /* TLS relocations need TP/module-relative values, not the symbol address. */
+    if (is_tls_reloc(a, type))
+        return apply_tls_reloc(a, P, r_off, type, symidx, A, st);
+
     if (resolve(a, st, symidx, &S, &weak) != 0) return -1;
+    if (sym_is_tls(st, symidx) && !a->tls_plain_warned) {
+        a->tls_plain_warned = 1;
+        alog(a, "warning: non-TLS relocation %u for TLS symbol '%s' binds to a "
+                "thread-affine address 0x%" PRIx64 "; use TLS_TPREL / TLSDESC "
+                "relocations for multi-threaded AOT code",
+             type, sym_name(a, st, symidx), S);
+    }
     T = S + (uint64_t)A;
 
     if (a->eh.machine == AOT_EM_AARCH64) {
@@ -1371,6 +1843,11 @@ static int apply_table(Aot *a, const uint8_t *tab, size_t count, size_t entsize,
             /* Register COPY copies before any normal relocation can resolve
                the symbol, so GOT/ABS64 entries point at the copy. */
             if (type == A64_COPY || type == RV_COPY) {
+                if (sym_is_tls(st, symidx)) {
+                    alog(a, "error: COPY relocation for TLS symbol '%s' is "
+                            "not supported", sym_name(a, st, symidx));
+                    return -1;
+                }
                 size_t sz = copy_reloc_size(a, st, symidx);
                 if (register_copy(a, st, symidx, P, sz) != 0) return -1;
             }
@@ -1776,6 +2253,7 @@ static void free_aot(Aot *a)
     free(a->sec_placed); free(a->symtabs);
     free(a->helper_idx_addr); free(a->helper_idx_set);
     free(a->names); free(a->hicache); free(a->gots); free(a->copies);
+    free(a->tls_ie_gots); free(a->tls_gd_gots);
     if (a->hrecs) {
         for (size_t i = 0; i < a->nhrecs; ++i) free(a->hrecs[i].name);
         free(a->hrecs);
@@ -1830,7 +2308,8 @@ int load_aot_elf(const char *AotFile, void (*AotLog)(const char *),
 
     if (a.eh.type != AOT_ET_REL) {
         dpost = relocate_dynamic(&a, 0);
-        if (dpost < 0 || dpost != dpre)
+        if (dpost < 0) goto fail;
+        if (dpost != dpre)
             AOT_ERR(&a, "inconsistent PT_DYNAMIC state between relocation passes");
         if (dpost == 0) {
             alog(&a, "dynamic relocations: %zu entries applied", a.nreloc);
@@ -1858,8 +2337,9 @@ int load_aot_elf(const char *AotFile, void (*AotLog)(const char *),
         }
     }
     alog(&a, "entry point 0x%" PRIx64 ", helpers bound %zu, process globals %zu, "
-            "copies %zu, stubs %zu, done",
-         a.bias + a.eh.entry, a.nhelper_hits, a.nprocess_hits, a.ncopies, a.nstubs);
+            "TLS relocations %zu, copies %zu, stubs %zu, done",
+         a.bias + a.eh.entry, a.nhelper_hits, a.nprocess_hits, a.ntls_hits,
+         a.ncopies, a.nstubs);
 
     *AotCodeBasePtr = a.code_addr;
     *FuncmapRbtreeRootPtr = a.func_addr;
