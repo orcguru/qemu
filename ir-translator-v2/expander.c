@@ -771,8 +771,13 @@ int lookup_next_func_idx(const TcgContext *ctx,
     }
     assert(next_idx != -1);
     for (int i = 0; i < ctx->llvm_func_set.num_lists; ++i) {
-        if (ctx->llvm_func_set.lists[i].head->uidx == next_idx)
-            return i;
+        const UnifiedInstr *ui = ctx->llvm_func_set.lists[i].head;
+        while (ui) {
+            if (ui->uidx == next_idx) {
+                return i;
+            }
+            ui = ui->next;
+        }
     }
     assert(0);
     return -1;
