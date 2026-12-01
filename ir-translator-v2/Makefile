@@ -197,13 +197,13 @@ qemu_cpu_sizes.h:
 	fi; \
 	echo "Generating qemu_cpu_sizes.h from $(QEMU_CPU_SIZE_BUILD) ..."; \
 	ninja -C $(QEMU_CPU_SIZE_BUILD) -t compdb > $(QEMU_CPU_SIZE_BUILD)/compile_commands.json; \
-	python3 gen_qemu_sizes.py --build-dir $(QEMU_CPU_SIZE_BUILD) --target i386 --out qemu_cpu_sizes.h; \
+	python3 gen_qemu_sizes.py --build-dir $(QEMU_CPU_SIZE_BUILD) --target i386 --sse-status --out qemu_cpu_sizes.h; \
 	echo "Generated qemu_cpu_sizes.h (kept until 'make clean')"
 
 # Force a refresh even though the header already exists.
 qemu-cpu-sizes: check-qemu-cpu-size-build
 	ninja -C $(QEMU_CPU_SIZE_BUILD) -t compdb > $(QEMU_CPU_SIZE_BUILD)/compile_commands.json
-	python3 gen_qemu_sizes.py --build-dir $(QEMU_CPU_SIZE_BUILD) --target i386 --out qemu_cpu_sizes.h
+	python3 gen_qemu_sizes.py --build-dir $(QEMU_CPU_SIZE_BUILD) --target i386 --sse-status --out qemu_cpu_sizes.h
 	@echo "Refreshed qemu_cpu_sizes.h from $(QEMU_CPU_SIZE_BUILD)"
 
 check-qemu-cpu-size-build:
@@ -383,7 +383,7 @@ $(QEMU_BUILD)/Makefile:
 	@echo "Creating build directory: $(QEMU_BUILD)"
 	@mkdir -p $(QEMU_BUILD)
 	@cd $(QEMU_BUILD) && \
-		$(QEMU_TOP)/configure \
+		CFLAGS="-DAOT=1" $(QEMU_TOP)/configure \
 			--target-list=$(QEMU_TARGET_LIST) \
 			--enable-debug \
 			--enable-debug-tcg \

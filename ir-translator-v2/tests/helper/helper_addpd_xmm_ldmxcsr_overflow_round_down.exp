@@ -1,0 +1,3 @@
+RAX:$0x10004
+RBX:$0x10014
+XMM9:$0xfff00000000000007fefffffffffffff
