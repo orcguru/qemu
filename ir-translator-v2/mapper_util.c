@@ -580,7 +580,6 @@ const int helper_require_exception_path[HELPER_MAX] = {
     [helper_idivl_EAX] = 1,
     [helper_idivw_AX] = 1,
     [helper_divsd] = 1,
-    [helper_jmp_ind] = 1,
 #if (defined(__riscv) && __riscv_xlen == 64)
     [helper_aesdec_xmm] = 1,
     [helper_aesenc_xmm] = 1,
@@ -721,6 +720,7 @@ const int helper_require_exception_path[HELPER_MAX] = {
     [helper_atomic_xor_fetchw_be] = 1,
     [helper_atomic_xor_fetchw_le] = 1,
     [jmp_ind_callback] = 1,
+    [helper_jmp_ind] = 1,
 };
 
 const bool helper_runtime_does_not_return[HELPER_MAX] = {
