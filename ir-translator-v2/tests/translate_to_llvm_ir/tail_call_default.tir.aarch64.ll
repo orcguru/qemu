@@ -259,8 +259,8 @@ entry:
 
 declare void @helper_jit(i64, i64)
 
-attributes #0 = { noinline nounwind "target-features"="+neon,+crypto" }
-attributes #1 = { nounwind "target-features"="+neon,+crypto" }
+attributes #0 = { noinline nounwind "target-features"="+neon,+crypto,-outline-atomics" }
+attributes #1 = { nounwind "target-features"="+neon,+crypto,-outline-atomics" }
 attributes #2 = { nounwind "frame-pointer"="non-leaf" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="apple-a15" "target-features"="+aes,+bf16,+bti,+ccidx,+complxnum,+crc,+dit,+dotprod,+flagm,+fp-armv8,+fp16fml,+fpac,+fullfp16,+i8mm,+jsconv,+lse,+neon,+pauth,+perfmon,+predres,+ras,+rcpc,+rdm,+sb,+sha2,+sha3,+ssbs,+v8.1a,+v8.2a,+v8.3a,+v8.4a,+v8.5a,+v8.6a,+v8a,-fmv,-outline-atomics" }
 attributes #3 = { nounwind }
 
