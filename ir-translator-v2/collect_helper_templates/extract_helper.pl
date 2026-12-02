@@ -3144,6 +3144,16 @@ sub FuncNameIsForeign
     return 0;
   } elsif ($func_name eq 'fabs') {
     return 0;
+  } elsif ($func_name eq 'fabsf') {
+    return 0;
+  } elsif ($func_name eq 'fma') {
+    return 0;
+  } elsif ($func_name eq 'fmaf') {
+    return 0;
+  } elsif ($func_name eq 'sqrt') {
+    return 0;
+  } elsif ($func_name eq 'sqrtf') {
+    return 0;
   } elsif ($func_name eq '_Generic') {
     return 0;
   } elsif ($func_name =~ /^__builtin_/ or $func_name =~ /^__atomic/) {
