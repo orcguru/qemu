@@ -793,7 +793,7 @@ static int setup_helper_template_arg_type(LLVMTypeRef *arg_types, int arg_cnt, H
             arg_types[arg_cnt++] = get_llvm_type(helper_template_arg_type[h][i]);
         }
     }
-    if (!(h > NOSPLIT_BEGIN && h < NOSPLIT_END)) {
+    if (!(HELPER_TEMPLATE_ENABLED_NOSPLIT(h))) {
         // Type for the next call pointer
         arg_types[arg_cnt++] = get_llvm_type(LLVMInt64);
         if (helper_require_exception_path[h]) {
@@ -840,7 +840,7 @@ LLVMValueRef get_or_add_helper_with_qemuaot_cc(HelperType h, const UnifiedInstr 
         sbuf_init(&bm, &dump_macro_buf[0], sizeof(dump_macro_buf));
         for (int i = 2; i < u->operand_count; ++i) {
             assert(u->operands[i].kind == OP_VEC);
-            if (h < ABOVE_HELPER_IS_YMM) {
+            if (!IS_YMM_HELPER(h)) {
                 sbuf_printf(&bm, " -DVEC%d=%s", (i - 2), qemuaot_default_param_name[XREG_MAX + u->operands[i].vec.idx]);
             } else {
                 sbuf_printf(&bm, " -DVEC%d%s=%s", ((i - 2) / 2), ((i - 2) % 2) == 0 ? "X" : "Y" , qemuaot_default_param_name[XREG_MAX + u->operands[i].vec.idx]);
@@ -1021,7 +1021,7 @@ static StackAlloca *setup_stack(TcgContext *ctx, LLVMValueRef F, FuncInstrList *
                 assert(u->operands[1].kind == OP_SYMBOL);
                 HelperType h = u->operands[1].symbol;
                 arg_cnt = setup_helper_template_arg_type(arg_types, arg_cnt, h);
-                f_type = LLVMFunctionType((h > NOSPLIT_BEGIN && h < NOSPLIT_END) ? get_llvm_type(helper_return_type[h]) : LLVMVoidType(), arg_types, arg_cnt, 0);
+                f_type = LLVMFunctionType((HELPER_TEMPLATE_ENABLED_NOSPLIT(h)) ? get_llvm_type(helper_return_type[h]) : LLVMVoidType(), arg_types, arg_cnt, 0);
             }
             stack->tmp.llvm_ty[i] = f_type;
             stack->tmp.alloca[i] = LLVMBuildAlloca(g_builder,

@@ -623,10 +623,6 @@ static int label_tracker_find_zero(const LabelTracker *lt) {
     return -1;
 }
 
-#define IS_YMM_HELPER(h)            (h > ABOVE_HELPER_IS_YMM)
-#define HELPER_TEMPLATE_ENABLED(h)  (h > ABOVE_HELPER_ENABLED_TEMPLATE)
-#define HELPER_TEMPLATE_ENABLED_NOSPLIT(h) (NOSPLIT_BEGIN < h && h < NOSPLIT_END)
-
 static inline bool is_instr_end_of_control_flow(const UnifiedInstr *u) {
     if (u->opc == tail_call_qemuaot)
         return true;

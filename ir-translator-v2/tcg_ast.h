@@ -1200,6 +1200,10 @@ typedef enum __attribute__((packed)) {
     X(helper_vtestps_ymm) \
     X(HELPER_MAX)
 
+#define IS_YMM_HELPER(h)            (h > ABOVE_HELPER_IS_YMM)
+#define HELPER_TEMPLATE_ENABLED(h)  (h > ABOVE_HELPER_ENABLED_TEMPLATE)
+#define HELPER_TEMPLATE_ENABLED_NOSPLIT(h) (NOSPLIT_BEGIN < h && h < NOSPLIT_END)
+
 typedef enum __attribute__((packed)) {
     #define X(name) name,
     HELPER_LIST

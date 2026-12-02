@@ -415,7 +415,7 @@ void update_slot_types(TcgContext *ctx, UnifiedInstr *u) {
         for (int i = first_input_idx; i < u->operand_count; ++i) {
             if (u->operands[i].kind == OP_SLOT || u->operands[i].kind == OP_IMM) {
                 assert(type_lookup_idx < MAX_ADDED_ARGS);
-                if (helper_template_arg_type[h][type_lookup_idx] != LLVMInvalidType) {
+                if (HELPER_TEMPLATE_ENABLED(h) && helper_template_arg_type[h][type_lookup_idx] != LLVMInvalidType) {
                     set_operand_type(ctx, &u->operands[i], helper_template_arg_type[h][type_lookup_idx]);
                 } else {
                     set_operand_type(ctx, &u->operands[i], LLVMInt64);
