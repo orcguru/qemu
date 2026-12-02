@@ -233,7 +233,7 @@ call_instr:
         UnifiedInstr *u = new_instr(ctx, $1, 0, 0, merged, total, false);
         expand_slot_alias(ctx, u);
         // Create operands for YMM
-        if ($2 > ABOVE_HELPER_IS_YMM) {
+        if (IS_YMM_HELPER($2)) {
             size_t sz = sizeof(UnifiedInstr) + 2 * u->operand_count * sizeof(Operand);
             UnifiedInstr *u_ymm = calloc(1, sz);
             u_ymm->opc = u->opc;
