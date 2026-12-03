@@ -2739,8 +2739,8 @@ sub get_exception_path
 {
   my ($func_ptr, $exception_exit) = @_;
   my $body = "";
-  #$body = $body."if (trigger_exception) {\n";
-  $body = $body."if (trigger_exception || cpu_param) {\n";
+  $body = $body."if (trigger_exception) {\n";
+  #$body = $body."if (trigger_exception || cpu_param) {\n";
   foreach my $rk (sort {$a cmp $b} keys %{$func_ptr->{'RESTORE_INFO'}}) {
     $body = $body."  $func_ptr->{'RESTORE_INFO'}->{$rk} = $rk;\n";
   }
