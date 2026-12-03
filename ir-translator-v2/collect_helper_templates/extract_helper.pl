@@ -3146,6 +3146,8 @@ sub FuncNameIsForeign
     return 0;
   } elsif ($func_name eq 'sqrtf') {
     return 0;
+  } elsif ($func_name eq 'memset') {
+    return 0;
   } elsif ($func_name eq '_Generic') {
     return 0;
   } elsif ($func_name =~ /^__builtin_/ or $func_name =~ /^__atomic/) {
