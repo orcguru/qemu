@@ -1492,13 +1492,9 @@ EOF
     foreach my $si (@{$func_ptr->{'SCALAR_ARGS'}}) {
       print OUT ", unsigned long $si->{'VAR_NAME'}";
     }
-    my $total_arg_cnt = $#{$func_ptr->{'SCALAR_ARGS'}} + $#{$func_ptr->{'VECTOR_ARGS'}} + 2;
+    my $total_arg_cnt = $#{$func_ptr->{'SCALAR_ARGS'}} + 2;
     die "" if $total_arg_cnt > 6;
-    if ($total_arg_cnt < 6) {
-      print OUT ", unsigned long func_secondary);\n";
-    } else {
-      print OUT ");\n";
-    }
+    print OUT ", unsigned long func_secondary);\n";
   }
   my %order_to_func = ();
   my %manual_inspect_cleanup_target = ();
@@ -2744,7 +2740,8 @@ sub get_exception_path
 {
   my ($func_ptr, $exception_exit) = @_;
   my $body = "";
-  $body = $body."if (trigger_exception) {\n";
+  #$body = $body."if (trigger_exception) {\n";
+  $body = $body."if (trigger_exception || cpu_param) {\n";
   foreach my $rk (sort {$a cmp $b} keys %{$func_ptr->{'RESTORE_INFO'}}) {
     $body = $body."  $func_ptr->{'RESTORE_INFO'}->{$rk} = $rk;\n";
   }
@@ -2757,13 +2754,9 @@ sub get_exception_path
   foreach my $si (@{$func_ptr->{'SCALAR_ARGS'}}) {
     $body = $body.", backup_$si->{'VAR_NAME'}";
   }
-  my $total_arg_cnt = $#{$func_ptr->{'SCALAR_ARGS'}} + $#{$func_ptr->{'VECTOR_ARGS'}} + 2;
+  my $total_arg_cnt = $#{$func_ptr->{'SCALAR_ARGS'}} + 2;
   die "" if $total_arg_cnt > 6;
-  if ($total_arg_cnt < 6) {
-    $body = $body.", (unsigned long)normal_return);\n";
-  } else {
-    $body = $body.");\n";
-  }
+  $body = $body.", (unsigned long)normal_return);\n";
   $body = $body."}\n";
   return $body;
 }
