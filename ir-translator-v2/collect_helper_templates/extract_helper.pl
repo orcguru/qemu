@@ -10,7 +10,7 @@ use Cwd 'abs_path';
 # Some dirty hacks this script applies:
 # 1. All invocations of atomic_trace_rmw_post() has been removed
 
-if ($#ARGV < 1) {
+if ($#ARGV < 2) {
   print "Usage: ./script <tcg_ast.h> <antlr-in> <antlr-out>\n";
   exit 1;
 }
@@ -273,7 +273,6 @@ my @sorted_func_addr = sort {$a <=> $b} sort keys %{$func_lookup{'MAP'}};
 $func_lookup{'SORTED_ADDR'} = \@sorted_func_addr;
 
 # Collect background info (-function)
-open FDIN, "< $ARGV[1]" or die "Cannot open $ARGV[1] for read!\n";
 my $current_pos = 0;
 my $blank_info = "";
 foreach my $a (@{$func_lookup{'SORTED_ADDR'}}) {

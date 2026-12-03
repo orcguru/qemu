@@ -553,7 +553,8 @@ preprocess-extract: preprocess-extract-fpu
 HELPER_TMPL_PARSER := $(HELPER_TMPL_DIR)/parser
 ANTLR_JAR        := $(HELPER_TMPL_PARSER)/antlr-4.9.3-complete.jar
 ANTLR_PARSE_CLASS := $(HELPER_TMPL_PARSER)/LoadCPP.class
-HACKER           := $(HELPER_TMPL_DIR)/hack_helper_retaddr.pl
+HACKER_RETADDR   := $(HELPER_TMPL_DIR)/hack_helper_retaddr.pl
+HACKER_ATOMIC    := $(HELPER_TMPL_DIR)/hack_helper_atomic_exception_return.pl
 EXTRACTOR        := $(HELPER_TMPL_DIR)/extract_helper.pl
 HELPER_DEF       := tcg_ast.h
 HELPER_TMPL_OUT  := helper_templates
@@ -591,9 +592,12 @@ templates: $(ANTLR_PARSE_CLASS) $(HELPER_TMPL_OUT)
 		for pp in $(PP_GLOB); do \
 			out="$${pp}.out"; \
 			err="$${pp}.err"; \
-			echo "  - parse: $$pp"; \
-			perl "$(HACKER)" "$$pp"; \
+			echo "  - pre-parse: $$pp"; \
+			perl "$(HACKER_RETADDR)" "$$pp"; \
 			java -cp "$(HELPER_TMPL_PARSER):$(ANTLR_JAR)" LoadCPP "$$pp" > "$$out" 2> "$$err"; \
+			echo "  - parse: $$pp"; \
+			perl "$(HACKER_ATOMIC)" "$$pp" "$$out" 2>> "$$err"; \
+			java -cp "$(HELPER_TMPL_PARSER):$(ANTLR_JAR)" LoadCPP "$$pp" > "$$out" 2>> "$$err"; \
 			echo "  - extract: $$pp"; \
 			perl "$(EXTRACTOR)" "$(HELPER_DEF)" "$$pp" "$$out" >> extract.log 2>&1; \
 		done; \
