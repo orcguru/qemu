@@ -1390,6 +1390,9 @@ test-asm-update: $(TCG_MAPPER)
 #         helper_atomic_*       helper_maskmov_xmm
 #         helper_vpgather*      helper_vpmaskmov*
 #     All other cases run with no extra flags.
+#   * STRESS_EXCEPTION=1 (or =on/yes/true) appends --stress-exception=on to
+#     EVERY case's tcg_mapper command, on top of any env-reg / per-case flags.
+#     It is off by default.  See the variable block below for the exact rule.
 #   * Cases run IN PARALLEL.  `test-helper` fans them out through a recursive
 #     `make -j$(HELPER_JOBS)`, with one phony goal per .tir.  HELPER_JOBS
 #     defaults to min(nproc, 8) because each case launches a full qemu-user
@@ -1447,6 +1450,9 @@ test-asm-update: $(TCG_MAPPER)
 #   make test-helper HELPER_JOBS=4                  # cap concurrency
 #   make test-helper HELPER_JOBS=1                  # serial (debugging)
 #   make -j8 test-helper                           # outer jobserver also works
+#   make test-helper STRESS_EXCEPTION=1            # add --stress-exception=on
+#   make test STRESS_EXCEPTION=on                  # propagates through test-san
+#                                                 # and coverage too
 #
 # The extra mapper flags are computed INSIDE the test-helper recipe, so they
 # also apply when the suite is run through `make test-san` (sanitized mapper)
@@ -1519,6 +1525,26 @@ HELPER_ENV_REG_GLOB         ?= helper_atomic_*|helper_maskmov_xmm|helper_vpgathe
 HELPER_ENV_REG_MAPPER_FLAGS ?= --qemu-aot-env-reg=aot
 HELPER_MAPPER_EXTRA_ALL     ?=
 HELPER_MAPPER_EXTRA_CASES   ?=
+
+# --- global --stress-exception switch -----------------------------------------
+# When enabled, EVERY case in this suite gets --stress-exception=on on its
+# tcg_mapper command line, regardless of env-reg matching or per-case overrides.
+# OFF by default, so the generated command is byte-for-byte unchanged unless
+# you ask for it.
+#
+#   make test-helper STRESS_EXCEPTION=1      # recommended
+#   make test-helper STRESS_EXCEPTION=on     # also accepted (yes/true too)
+#   make test-helper STRESS_EXCEPTION=0      # explicit off (off/no/false too)
+#
+# Any non-empty value other than the explicit off-values enables it.  Because
+# STRESS_EXCEPTION is an ordinary make variable, a command-line assignment is
+# inherited by the recursive per-case make (and by test-san / coverage), so the
+# flag reaches the actual mapper invocation without any extra plumbing.
+# STRESS_EXCEPTION_FLAG can also be overridden directly if you need a different
+# value (e.g. --stress-exception=off).
+STRESS_EXCEPTION       ?= 0
+STRESS_EXCEPTION_OFF   := 0 off no false OFF NO FALSE Off No False
+STRESS_EXCEPTION_FLAG  := $(if $(filter-out $(STRESS_EXCEPTION_OFF),$(strip $(STRESS_EXCEPTION))),--stress-exception=on,)
 
 # Honor the old variable names if the caller actually set them.  $(origin ...)
 # is "undefined" when a variable was never assigned, so the ?= defaults above
@@ -1612,6 +1638,13 @@ $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
 		exit 0; \
 	fi; \
 	$(HELPER_MAPPER_EXTRA_SH) \
+	if [ -n "$(STRESS_EXCEPTION_FLAG)" ]; then \
+		if [ -n "$$extra_mapper" ]; then \
+			extra_mapper="$$extra_mapper $(STRESS_EXCEPTION_FLAG)"; \
+		else \
+			extra_mapper="$(STRESS_EXCEPTION_FLAG)"; \
+		fi; \
+	fi; \
 	if [ -n "$$extra_mapper" ]; then \
 		echo "    tcg_mapper extra flags: $$extra_mapper"; \
 	fi; \
@@ -1753,6 +1786,7 @@ test-helper: $(TCG_MAPPER)
 	echo "qemu                  : $(HELPER_QEMU)"; \
 	echo "env-reg cases         : $(HELPER_ENV_REG_GLOB)"; \
 	echo "env-reg mapper flag   : $(HELPER_ENV_REG_MAPPER_FLAGS)"; \
+	echo "stress exception     : $(if $(STRESS_EXCEPTION_FLAG),$(STRESS_EXCEPTION_FLAG),off)"; \
 	echo "parallel jobs         : $$jobs_disp (HELPER_JOBS=1 to serialise)"; \
 	echo "==================================================================="; \
 	if [ -n "$$goals" ]; then \

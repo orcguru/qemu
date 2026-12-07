@@ -163,8 +163,11 @@ foreach my $f (keys %funcs) {
       die "";
     }
     $new_body = $segments[0]."atomic_mmu_lookup($call_args);\n";
-    $new_body = $new_body."    if (*trigger_exception_ptr) { do { clear_helper_retaddr(); } while (0); return 0; }\n";
-    #$new_body = $new_body."    if (*trigger_exception_ptr || 1) { do { clear_helper_retaddr(); } while (0); return 0; }\n";
+    $new_body = $new_body."#ifdef STRESS_EXCEPTION\n";
+    $new_body = $new_body."if (*trigger_exception_ptr || stress_exception) { do { clear_helper_retaddr(); } while (0); return 0; }\n";
+    $new_body = $new_body."#else\n";
+    $new_body = $new_body."if (*trigger_exception_ptr) { do { clear_helper_retaddr(); } while (0); return 0; }\n";
+    $new_body = $new_body."#endif\n";
     @segments = split(/;/, $segments[1]);
     if (@segments < 2) {
       die "";

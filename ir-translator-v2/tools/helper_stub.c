@@ -1,4 +1,5 @@
 #include <stdint.h>
+int stress_exception;
 __thread uintptr_t helper_retaddr;
 uintptr_t guest_base;
 unsigned cpuinfo;

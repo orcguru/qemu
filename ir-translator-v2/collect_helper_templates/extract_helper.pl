@@ -1449,6 +1449,8 @@ typedef unsigned char __attribute__((__vector_size__(32))) v32uchar;
 typedef unsigned int __attribute__((__vector_size__(32))) v8uint;
 typedef unsigned long __attribute__((__vector_size__(32))) v4ulong;
 
+extern int stress_exception;
+
 static __attribute__((qemuaot)) inline CPUArchState *cpu_env(CPUState *cpu)
 {
 
@@ -2739,8 +2741,12 @@ sub get_exception_path
 {
   my ($func_ptr, $exception_exit) = @_;
   my $body = "";
+  $body = $body."\n";
+  $body = $body."#ifdef STRESS_EXCEPTION\n";
+  $body = $body."if (trigger_exception || stress_exception) {\n";
+  $body = $body."#else\n";
   $body = $body."if (trigger_exception) {\n";
-  #$body = $body."if (trigger_exception || cpu_param) {\n";
+  $body = $body."#endif\n";
   foreach my $rk (sort {$a cmp $b} keys %{$func_ptr->{'RESTORE_INFO'}}) {
     $body = $body."  $func_ptr->{'RESTORE_INFO'}->{$rk} = $rk;\n";
   }

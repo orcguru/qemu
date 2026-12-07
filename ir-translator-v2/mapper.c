@@ -62,6 +62,8 @@ char *g_output_path = NULL;
 int g_dump_ir = 0;
 /* Set by '--qemu-aot-env-reg=aot': enable LLVM's QEMUAOT env-register mode */
 static int g_qemu_aot_env_reg_aot = 0;
+/* Set by '--stress-exception': add -DSTRESS_EXCEPTION to helper-template clang */
+static int g_stress_exception = 0;   /* default: disabled */
 LLVMTargetMachineRef g_target_machine = NULL;
 LLVMModuleRef g_module = NULL;
 LLVMBuilderRef g_builder = NULL;
@@ -227,6 +229,40 @@ static void apply_qemu_aot_env_reg_mode(void) {
     }
     LLVMSetQEMUAOTEnvRegMode(1);
     assert(LLVMGetQEMUAOTEnvRegMode() == 1);
+}
+
+/*
+ * Extra flags appended to the helper-template clang command.
+ * Returns an empty string when --stress-exception was not given (the default),
+ * so the emitted command is byte-identical to the original build.
+ */
+#define STRESS_EXCEPTION_CLANG_FLAG " -DSTRESS_EXCEPTION"
+
+static const char *stress_exception_clang_flags(void) {
+    return g_stress_exception ? STRESS_EXCEPTION_CLANG_FLAG : "";
+}
+
+/* Parse '--stress-exception[=on|off]'.  Returns 0 on success, -1 on error. */
+static int set_stress_exception(const char *arg) {
+    /* Plain '--stress-exception' (no argument) means enable. */
+    if (!arg || !*arg) {
+        g_stress_exception = 1;
+        return 0;
+    }
+    if (!g_ascii_strcasecmp(arg, "1") || !g_ascii_strcasecmp(arg, "on") ||
+        !g_ascii_strcasecmp(arg, "true") || !g_ascii_strcasecmp(arg, "yes") ||
+        !g_ascii_strcasecmp(arg, "enable")) {
+        g_stress_exception = 1;
+        return 0;
+    }
+    if (!g_ascii_strcasecmp(arg, "0") || !g_ascii_strcasecmp(arg, "off") ||
+        !g_ascii_strcasecmp(arg, "false") || !g_ascii_strcasecmp(arg, "no") ||
+        !g_ascii_strcasecmp(arg, "disable")) {
+        g_stress_exception = 0;
+        return 0;
+    }
+    fprintf(stderr, "Error: --stress-exception expects on/off (got '%s')\n", arg);
+    return -1;
 }
 
 static inline void tbaa_tag(LLVMValueRef inst, const TBAA *t, TagType tag_ty) {
@@ -850,9 +886,10 @@ LLVMValueRef get_or_add_helper_with_qemuaot_cc(HelperType h, const UnifiedInstr 
         const char *clang_cmd_head = (g_target_arch == TARGET_ARCH_RISCV64)
             ? "clang -fno-math-errno -Wno-incompatible-function-pointer-types -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -c --target=riscv64-unknown-linux-gnu -march=rv64imafdv -fPIC -O2 -emit-llvm"
             : "clang -fno-math-errno -mno-outline-atomics -Wno-incompatible-function-pointer-types -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -c --target=aarch64-unknown-linux-gnu -mcpu=apple-m2 -fPIC -O2 -emit-llvm";
-        int cmd_sz = strlen(clang_cmd_head) + strlen(XMM_PARAM_DECLARE_COMMON) + strlen(XMM_PARAM_LIST) + 8 * 12 /* -DVEC/XY */ + strlen(g_output_path) + strlen(g_template_path) + strlen(dump_helper_buf) * 2 + strlen(dump_macro_buf) + 256 /*misc*/;
+        int cmd_sz = strlen(clang_cmd_head) + strlen(stress_exception_clang_flags()) + strlen(XMM_PARAM_DECLARE_COMMON) + strlen(XMM_PARAM_LIST) + 8 * 12 /* -DVEC/XY */ + strlen(g_output_path) + strlen(g_template_path) + strlen(dump_helper_buf) * 2 + strlen(dump_macro_buf) + 256 /*misc*/;
         char *clang_cmd = (char *)malloc(cmd_sz);
-        snprintf(clang_cmd, cmd_sz, "%s -DXMM_PARAM_DECLARE_COMMON=\"%s\" -DXMM_PARAM_LIST=\"%s\" -DHELPER_NAME=%s %s %s/helper_templates/%s.c -o %s/%s.bc", clang_cmd_head, XMM_PARAM_DECLARE_COMMON, XMM_PARAM_LIST, &dump_helper_buf[0], &dump_macro_buf[0], g_template_path, helper_str[h], g_output_path, &dump_helper_buf[0]);
+        /* stress_exception_clang_flags() expands to "" by default (option disabled). */
+        snprintf(clang_cmd, cmd_sz, "%s%s -DXMM_PARAM_DECLARE_COMMON=\"%s\" -DXMM_PARAM_LIST=\"%s\" -DHELPER_NAME=%s %s %s/helper_templates/%s.c -o %s/%s.bc", clang_cmd_head, stress_exception_clang_flags(), XMM_PARAM_DECLARE_COMMON, XMM_PARAM_LIST, &dump_helper_buf[0], &dump_macro_buf[0], g_template_path, helper_str[h], g_output_path, &dump_helper_buf[0]);
         if (system(clang_cmd)) {
             fprintf(stderr, "Command failed:\n%s\n", clang_cmd);
             free(clang_cmd);
@@ -1134,7 +1171,7 @@ int handle_func(TcgContext *ctx, int is_external) {
 void print_usage(const char *progname) {
     fprintf(stderr,
             "Usage: %s [-d] [-t <arch>] [-v <kind>] "
-            "[--qemu-aot-env-reg=aot] [-h] <input.tir>\n", progname);
+            "[--qemu-aot-env-reg=aot] [--stress-exception] [-h] <input.tir>\n", progname);
     fprintf(stderr, "  -d    Dump the mapped LLVM-IR module to stdout and exit without\n");
     fprintf(stderr, "        kicking off compilation (no passes, no object file)\n");
     fprintf(stderr, "  -t <arch>\n");
@@ -1153,6 +1190,11 @@ void print_usage(const char *progname) {
     fprintf(stderr, "        by calling LLVMSetQEMUAOTEnvRegMode(1) before LLVM init.\n");
     fprintf(stderr, "        Currently: %s.\n",
             g_qemu_aot_env_reg_aot ? "enabled" : "disabled");
+    fprintf(stderr, "  --stress-exception[=on|off]\n");
+    fprintf(stderr, "        Enable STRESS_EXCEPTION in helper-template compilation:\n");
+    fprintf(stderr, "        adds -DSTRESS_EXCEPTION to the clang command.  Default: disabled.\n");
+    fprintf(stderr, "        Currently: %s.\n",
+            g_stress_exception ? "enabled" : "disabled");
     fprintf(stderr, "  -h    Print this help message\n");
 }
 
@@ -1379,9 +1421,12 @@ int main(int argc, char *argv[]) {
     int long_index = 0;
     enum {
         OPT_QEMU_AOT_ENV_REG = 1000,
+        OPT_STRESS_EXCEPTION,
     };
     static const struct option long_options[] = {
         {"qemu-aot-env-reg", required_argument, NULL, OPT_QEMU_AOT_ENV_REG},
+        {"stress-exception", optional_argument, NULL, OPT_STRESS_EXCEPTION},
+        {"stress_exception", optional_argument, NULL, OPT_STRESS_EXCEPTION},
         {"help",             no_argument,       NULL, 'h'},
         {NULL,               0,                 NULL, 0}
     };
@@ -1415,6 +1460,14 @@ int main(int argc, char *argv[]) {
             case OPT_QEMU_AOT_ENV_REG:
                 /* --qemu-aot-env-reg=aot */
                 if (set_qemu_aot_env_reg_mode(optarg) != 0) {
+                    print_usage(argv[0]);
+                    rc = -1;
+                    goto exit;
+                }
+                break;
+            case OPT_STRESS_EXCEPTION:
+                /* --stress-exception[=on|off] */
+                if (set_stress_exception(optarg) != 0) {
                     print_usage(argv[0]);
                     rc = -1;
                     goto exit;
@@ -1477,6 +1530,11 @@ int main(int argc, char *argv[]) {
 
     /* Apply --qemu-aot-env-reg=aot before any target-machine / pass setup. */
     apply_qemu_aot_env_reg_mode();
+
+    if (g_stress_exception) {
+        fprintf(stderr, "mapper: STRESS_EXCEPTION enabled; helper templates will be "
+                        "compiled with -DSTRESS_EXCEPTION\n");
+    }
 
     // Initialize LLVM target machine
     rc = init_llvm();
