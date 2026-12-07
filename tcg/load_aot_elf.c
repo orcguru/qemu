@@ -69,23 +69,25 @@
  *       3. .helpermap-derived name / HelperFuncs[].name
  *       4. symbol defined inside the image (bias + st_value, or
  *          bias + section-base + st_value for ET_REL)
- *       5. process globals guest_base / cpuinfo / helper_retaddr
- *          (weak externs, optionally dlsym(RTLD_DEFAULT, name))
+ *       5. process globals guest_base / cpuinfo / helper_retaddr /
+ *          stress_exception (weak externs, optionally dlsym(RTLD_DEFAULT, name))
  *       6. weak undefined -> 0; otherwise the load fails
  *
- *   * Process globals (no API change). The three QEMU host globals
+ *   * Process globals (no API change). The four QEMU host globals
  *       uintptr_t          guest_base;
  *       unsigned           cpuinfo;
  *       __thread uintptr_t helper_retaddr;
+ *       int                stress_exception;
  *     are assumed to exist in the current process. When the loader is linked
  *     into the same binary, weak extern declarations bind to them directly.
  *     When they are only visible in the dynamic symbol table (dlopen'ed
  *     module, -rdynamic executable), compile with -DAOT_USE_DLSYM=1 and link
  *     the hosting program with -rdynamic (and -ldl on glibc < 2.34).
  *     Alternatively pass them explicitly as HelperFuncs entries:
- *       { "guest_base",     (uint64_t)&guest_base     },
- *       { "cpuinfo",        (uint64_t)&cpuinfo        },
- *       { "helper_retaddr", (uint64_t)&helper_retaddr }
+ *       { "guest_base",       (uint64_t)&guest_base       },
+ *       { "cpuinfo",          (uint64_t)&cpuinfo          },
+ *       { "helper_retaddr",   (uint64_t)&helper_retaddr   },
+ *       { "stress_exception", (uint64_t)&stress_exception }
  *     Define AOT_NO_PROCESS_GLOBALS=1 to disable the built-in weak/dlsym
  *     lookup and rely only on HelperFuncs for these names.
  *     __tls_get_addr (used by general-dynamic TLS code) is resolved too.
@@ -237,11 +239,13 @@ static uintptr_t aot_thread_pointer(void)
 extern uintptr_t guest_base;
 extern unsigned cpuinfo;
 extern __thread uintptr_t helper_retaddr;
+extern int stress_exception;
 extern void *__tls_get_addr(void *);
 #if defined(__GNUC__) || defined(__clang__)
 #pragma weak guest_base
 #pragma weak cpuinfo
 #pragma weak helper_retaddr
+#pragma weak stress_exception
 #pragma weak __tls_get_addr
 #endif
 #endif
@@ -781,6 +785,10 @@ static uint64_t process_global_addr(Aot *a, const char *nm)
         uintptr_t tp = aot_thread_pointer();
         if (p && (!tp || p != tp)) return (uint64_t)p;
     }
+    if (!strcmp(nm, "stress_exception")) {
+        uintptr_t p = (uintptr_t)&stress_exception;
+        if (p) return (uint64_t)p;
+    }
     if (!strcmp(nm, "__tls_get_addr")) {
         uintptr_t p = (uintptr_t)&__tls_get_addr;
         if (p) return (uint64_t)p;
@@ -790,6 +798,7 @@ static uint64_t process_global_addr(Aot *a, const char *nm)
     {
         int allowed = (!strcmp(nm, "guest_base") || !strcmp(nm, "cpuinfo") ||
                        !strcmp(nm, "helper_retaddr") ||
+                       !strcmp(nm, "stress_exception") ||
                        !strcmp(nm, "__tls_get_addr"));
 #ifdef AOT_DLSYM_ANY_SYMBOL
         allowed = 1;
@@ -860,6 +869,7 @@ static size_t copy_reloc_size(Aot *a, const SymTab *st, uint32_t symidx)
         if (!strcmp(nm, "guest_base") || !strcmp(nm, "helper_retaddr"))
             sz = sizeof(uintptr_t);
         else if (!strcmp(nm, "cpuinfo")) sz = sizeof(unsigned);
+        else if (!strcmp(nm, "stress_exception")) sz = sizeof(int);
     }
     if (sz > (uint64_t)SIZE_MAX || sz > (1ULL << 20)) {
         alog(a, "error: COPY relocation for '%s' has implausible size %" PRIu64,
