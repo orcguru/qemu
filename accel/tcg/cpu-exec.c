@@ -916,6 +916,7 @@ static inline void cpu_loop_exec_tb(CPUState *cpu, TranslationBlock *tb,
 extern pthread_mutex_t aot_range_info_mutex;
 extern aot_range_info_t *aot_info_list;
 
+int stress_exception = 1;
 pthread_mutex_t jit_mutex = PTHREAD_MUTEX_INITIALIZER;
 int collect_jit_ir = 0;
 jit_ir_dump_info_t jid;
