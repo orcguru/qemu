@@ -1357,19 +1357,24 @@ test-asm-update: $(TCG_MAPPER)
 # the expected final CPU state.  The .exp results are stable over time, so
 # unlike the other suites there is deliberately NO *-update target here.
 #
-# Per case, the scratch directory is rebuilt from scratch and the full AOT
-# pipeline is run (exactly the manual sequence):
+# Per case, ITS OWN scratch directory is rebuilt from scratch and the full AOT
+# pipeline is run (exactly the manual sequence, with <name> substituted):
 #
-#     rm -rf tests/helper/out/scratch
-#     mkdir  tests/helper/out/scratch
-#     cp     tests/helper/<name>.tir tests/helper/out/scratch/
-#     ./tcg_mapper [<extra flags>] tests/helper/out/scratch/<name>.tir
-#     ./scripts/native_link_obj.pl tests/helper/out/scratch
-#     cp     tests/helper/example tests/helper/out/scratch
-#     ./tools/elf_add_maps tests/helper/out/scratch/example.aot.pre \
-#         -o tests/helper/out/scratch/example.aot
-#     qemu-x86_64 -d aot -D tests/helper/out/scratch/aot.log \
-#                          tests/helper/out/scratch/example
+#     rm -rf tests/helper/out/scratch/<name>
+#     mkdir  tests/helper/out/scratch/<name>
+#     cp     tests/helper/<name>.tir tests/helper/out/scratch/<name>/
+#     ./tcg_mapper [<extra flags>] tests/helper/out/scratch/<name>/<name>.tir
+#     ./scripts/native_link_obj.pl tests/helper/out/scratch/<name>
+#     cp     tests/helper/example tests/helper/out/scratch/<name>
+#     ./tools/elf_add_maps tests/helper/out/scratch/<name>/example.aot.pre \
+#         -o tests/helper/out/scratch/<name>/example.aot
+#     qemu-x86_64 -d aot -D tests/helper/out/scratch/<name>/aot.log \
+#                          tests/helper/out/scratch/<name>/example
+#
+# The scratch directory is PER CASE, not one shared scratch/.  That is exactly
+# what makes concurrency safe: each case owns its .tir, example, example.aot
+# and aot.log.  The old single scratch/ directory was rm -rf'd by every case
+# and was the only thing that prevented running them in parallel.
 #
 # The AOT image is built in two stages: native_link_obj.pl leaves
 # example.aot.pre in scratch, then elf_add_maps reads that .pre file and writes
@@ -1385,6 +1390,14 @@ test-asm-update: $(TCG_MAPPER)
 #         helper_atomic_*       helper_maskmov_xmm
 #         helper_vpgather*      helper_vpmaskmov*
 #     All other cases run with no extra flags.
+#   * Cases run IN PARALLEL.  `test-helper` fans them out through a recursive
+#     `make -j$(HELPER_JOBS)`, with one phony goal per .tir.  HELPER_JOBS
+#     defaults to min(nproc, 8) because each case launches a full qemu-user
+#     process; use HELPER_JOBS=1 for a serial debugging run.  An outer
+#     `make -jN test-helper` is honoured too: its jobserver is reused instead
+#     of forcing a second -j.  Each case captures its output in <name>.log and
+#     writes a one-word verdict to <name>.status; the parent then prints the
+#     logs in the usual sorted order, so parallel output never interleaves.
 #   * qemu-x86_64 is a user-mode emulator: it returns the GUEST's exit status,
 #     which is routinely non-zero for these harnesses.  The authoritative
 #     success signal is the register dump in aot.log, NOT the process status.
@@ -1431,6 +1444,9 @@ test-asm-update: $(TCG_MAPPER)
 #   make test-helper HELPER_ENV_REG_MAPPER_FLAGS=    # disable the flag
 #   make test-helper HELPER_ENV_REG_GLOB='helper_maskmov*'  # narrow the set
 #   make test-helper ONLY=helper_vpgather            # just one family
+#   make test-helper HELPER_JOBS=4                  # cap concurrency
+#   make test-helper HELPER_JOBS=1                  # serial (debugging)
+#   make -j8 test-helper                           # outer jobserver also works
 #
 # The extra mapper flags are computed INSIDE the test-helper recipe, so they
 # also apply when the suite is run through `make test-san` (sanitized mapper)
@@ -1438,7 +1454,9 @@ test-asm-update: $(TCG_MAPPER)
 # keep in sync.
 #
 # Artifacts (kept for inspection, cleaned by `make clean`):
-#   tests/helper/out/scratch/                     <- last case's working dir
+#   tests/helper/out/scratch/<name>/               <- that case's working dir
+#   tests/helper/out/<name>.log                   <- captured output of the case
+#   tests/helper/out/<name>.status                <- PASS / FAIL / SKIP verdict
 #   tests/helper/out/<name>.aot.log              <- copy of that case's dump
 #   tests/helper/out/<name>.{exp,act}.norm       <- normalised, diffed
 #   tests/helper/out/<name>.diff
@@ -1547,15 +1565,164 @@ HELPER_CASES := $(foreach f,$(HELPER_TIR_FILES),\
 	$(if $(findstring $(ONLY),$(basename $(notdir $f))),$f))
 endif
 
-# Run the whole AOT pipeline for every case and check the final register dump.
-# REPEAT is intentionally not supported here: each run rebuilds scratch and
-# launches QEMU, which is expensive; the other suites cover flakiness already.
-# NOTE: the early-exit checks and the main loop must live in ONE shell.  Each
+# ----------------------------------------------------------------------------
+# Parallel execution
+#
+# HELPER_JOBS = how many cases may run at once.  Default: number of online CPUs
+# capped at 8 (every case launches a full qemu-user process, so using raw nproc
+# on a large machine would oversubscribe).  HELPER_JOBS=1 serialises the suite.
+# ----------------------------------------------------------------------------
+HELPER_JOBS ?= $(shell n=$$(nproc 2>/dev/null || echo 4); if [ "$$n" -gt 8 ]; then echo 8; elif [ "$$n" -lt 1 ]; then echo 1; else echo "$$n"; fi)
+
+# One phony goal per .tir.  The static pattern rule supplies each goal a recipe
+# with $* = case basename and $< = the .tir path; GNU make schedules them
+# independently under -j.  (Case names therefore must not contain '%'.)
+HELPER_CASE_NAMES := $(basename $(notdir $(HELPER_CASES)))
+HELPER_CASE_GOALS := $(addprefix helper-case-,$(HELPER_CASE_NAMES))
+
+# Run ONE case.  All of its output goes to <name>.log (the parent prints the
+# logs afterwards), and a one-word PASS/FAIL/SKIP verdict goes to <name>.status.
+# The recipe ALWAYS exits 0 on purpose: a failing case must not stop the other
+# parallel goals.  The verdict file is what makes the run fail in the end.
+#
+# case_status starts as FAIL and is only promoted at the very end, so an
+# interrupted/killed case can never be recorded as a false PASS.  The parent
+# deletes stale .status/.log files before launching, so a missing verdict is
+# also treated as FAIL.
+ifneq ($(strip $(HELPER_CASE_GOALS)),)
+$(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
+	@mkdir -p "$(HELPER_OUT)" "$(HELPER_SCRATCH)/$*"; \
+	exec > "$(HELPER_OUT)/$*.log" 2>&1; \
+	case_status=FAIL; \
+	trap 'printf "%s\n" "$$case_status" > "$(HELPER_OUT)/$*.status"' EXIT; \
+	name="$*"; tir="$<"; exp="$${tir%.tir}.exp"; \
+	scratch="$(HELPER_SCRATCH)/$$name"; \
+	expnorm="$(HELPER_OUT)/$$name.exp.norm"; \
+	actnorm="$(HELPER_OUT)/$$name.act.norm"; \
+	diffout="$(HELPER_OUT)/$$name.diff"; \
+	echo "==> $$tir"; \
+	if [ ! -f "$$exp" ]; then \
+		case_status=SKIP; \
+		echo "SKIP: $$tir (no $$exp)"; \
+		exit 0; \
+	fi; \
+	rm -rf "$$scratch"; mkdir -p "$$scratch"; \
+	if ! cp -f "$$tir" "$$scratch/" 2> "$(HELPER_OUT)/$$name.cp.err"; then \
+		echo "FAIL: $$tir (could not stage .tir into scratch)"; \
+		exit 0; \
+	fi; \
+	$(HELPER_MAPPER_EXTRA_SH) \
+	if [ -n "$$extra_mapper" ]; then \
+		echo "    tcg_mapper extra flags: $$extra_mapper"; \
+	fi; \
+	if ! $(TCG_MAPPER) $$extra_mapper "$$scratch/$$name.tir" > "$(HELPER_OUT)/$$name.mapper.out" 2> "$(HELPER_OUT)/$$name.mapper.err"; then \
+		echo "FAIL: $$tir (tcg_mapper - see $(HELPER_OUT)/$$name.mapper.err)"; \
+		tail -n 20 "$(HELPER_OUT)/$$name.mapper.err"; \
+		exit 0; \
+	fi; \
+	if ! $(HELPER_LINK_OBJ) "$$scratch" > "$(HELPER_OUT)/$$name.link.out" 2> "$(HELPER_OUT)/$$name.link.err"; then \
+		echo "FAIL: $$tir (native_link_obj.pl - see $(HELPER_OUT)/$$name.link.err)"; \
+		tail -n 20 "$(HELPER_OUT)/$$name.link.err"; \
+		exit 0; \
+	fi; \
+	if ! cp -f "$(HELPER_EXAMPLE)" "$$scratch/" 2> "$(HELPER_OUT)/$$name.example.err"; then \
+		echo "FAIL: $$tir (could not stage example)"; \
+		exit 0; \
+	fi; \
+	pre="$$scratch/$(HELPER_AOT_PRE)"; \
+	if [ ! -f "$$pre" ]; then \
+		echo "FAIL: $$tir (native_link_obj.pl did not produce $$pre)"; \
+		echo "       files in scratch:"; ls -l "$$scratch"; \
+		tail -n 20 "$(HELPER_OUT)/$$name.link.err"; \
+		exit 0; \
+	fi; \
+	if ! $(HELPER_ELF_ADD_MAPS) "$$pre" -o "$$scratch/$(HELPER_AOT_IMAGE)" > "$(HELPER_OUT)/$$name.maps.out" 2> "$(HELPER_OUT)/$$name.maps.err"; then \
+		echo "FAIL: $$tir (elf_add_maps - see $(HELPER_OUT)/$$name.maps.err)"; \
+		tail -n 20 "$(HELPER_OUT)/$$name.maps.err"; \
+		exit 0; \
+	fi; \
+	if [ ! -f "$$scratch/$(HELPER_AOT_IMAGE)" ]; then \
+		echo "FAIL: $$tir (elf_add_maps did not produce $(HELPER_AOT_IMAGE))"; \
+		tail -n 20 "$(HELPER_OUT)/$$name.maps.err"; \
+		exit 0; \
+	fi; \
+	log="$$scratch/aot.log"; \
+	qrc=0; \
+	$(HELPER_QEMU) -d aot -D "$$log" "$$scratch/example" > "$(HELPER_OUT)/$$name.qemu.out" 2> "$(HELPER_OUT)/$$name.qemu.err" || qrc=$$?; \
+	echo "$$qrc" > "$(HELPER_OUT)/$$name.qemu.exitcode"; \
+	if [ "$$qrc" -ne 0 ] && [ "$(HELPER_QEMU_STRICT)" = 1 ]; then \
+		echo "FAIL: $$tir (qemu-x86_64 exited $$qrc - see $(HELPER_OUT)/$$name.qemu.err)"; \
+		tail -n 20 "$(HELPER_OUT)/$$name.qemu.err"; \
+		exit 0; \
+	fi; \
+	if [ "$$qrc" -ne 0 ]; then \
+		echo "       note: qemu-x86_64 exited $$qrc (guest status); checking aot.log instead"; \
+	fi; \
+	if [ ! -s "$$log" ]; then \
+		echo "FAIL: $$tir (no aot.log produced; qemu exited $$qrc)"; \
+		tail -n 20 "$(HELPER_OUT)/$$name.qemu.err"; \
+		exit 0; \
+	fi; \
+	cp -f "$$log" "$(HELPER_OUT)/$$name.aot.log"; \
+	dumpline=$$(grep -E 'FUNC=' "$$log" | tail -n 1); \
+	if [ -z "$$dumpline" ]; then \
+		echo "FAIL: $$tir (no register dump line in aot.log; qemu exited $$qrc)"; \
+		echo "       tail of aot.log:"; tail -n 5 "$$log"; \
+		tail -n 20 "$(HELPER_OUT)/$$name.qemu.err"; \
+		exit 0; \
+	fi; \
+	last="$$dumpline"; \
+	: > "$$expnorm"; : > "$$actnorm"; \
+	while IFS= read -r line || [ -n "$$line" ]; do \
+		case "$$line" in ''|\#*) continue ;; esac; \
+		case "$$line" in \
+			*:*) key=$${line%%:*}; val=$${line#*:} ;; \
+			*=*) key=$${line%%=*}; val=$${line#*=} ;; \
+			*) continue ;; \
+		esac; \
+		key=$$(printf '%s' "$$key" | sed 's/[[:space:]]//g'); \
+		val=$$(printf '%s' "$$val" | sed 's/[[:space:]]//g' | sed 's/^[$$]//'); \
+		case "$$val" in 0[xX]*) val=$${val#??} ;; esac; \
+		case "$$val" in *-*) lo=$${val%%-*}; hi=$${val#*-}; val="$$hi$$lo" ;; esac; \
+		val=$$(printf '%s' "$$val" | tr 'A-Z' 'a-z' | sed 's/^0*//'); \
+		[ -n "$$val" ] || val=0; \
+		av=""; \
+		for tok in $$last; do \
+			case "$$tok" in "$$key"=*) av=$${tok#*=}; break ;; esac; \
+		done; \
+		if [ -n "$$av" ]; then \
+			case "$$av" in *-*) lo=$${av%%-*}; hi=$${av#*-}; av="$$hi$$lo" ;; esac; \
+			av=$$(printf '%s' "$$av" | tr 'A-Z' 'a-z' | sed 's/^0*//'); \
+			[ -n "$$av" ] || av=0; \
+		else \
+			av="<MISSING>"; \
+		fi; \
+		printf '%s=%s\n' "$$key" "$$val" >> "$$expnorm"; \
+		printf '%s=%s\n' "$$key" "$$av" >> "$$actnorm"; \
+	done < "$$exp"; \
+	if diff -u "$$expnorm" "$$actnorm" > "$$diffout"; then \
+		case_status=PASS; \
+		echo "PASS: $$tir"; \
+	else \
+		echo "FAIL: $$tir (register mismatch vs $$exp)"; \
+		cat "$$diffout"; \
+	fi; \
+	exit 0
+endif
+
+# Drive the suite.  Prechecks, fan-out and aggregation live in ONE shell: each
 # tab-prefixed recipe line is its own shell, so an `exit 0` in a separate line
-# would only end that shell while make happily ran the following lines anyway.
-# (Each `if` below is therefore closed before the next line continues with `\`.)
+# would only end that shell while make ran the following lines anyway.
+#
+# `make -n` would normally STILL execute a line containing $(MAKE) (in dry-run
+# mode), which would make aggregation report every case as FAIL.  The -n guard
+# below keeps dry runs useful for syntax checking.
 test-helper: $(TCG_MAPPER)
-	@if [ -z "$(HELPER_CASES)" ]; then \
+	@if [ -n "$(findstring n,$(filter-out --%,$(firstword $(MAKEFLAGS))))" ]; then \
+		echo "tests/helper: dry run (-n); skipping $(words $(HELPER_CASES)) case(s)"; \
+		exit 0; \
+	fi; \
+	if [ -z "$(strip $(HELPER_CASES))" ]; then \
 		echo "No .tir case found under $(HELPER_DIR)/"; \
 		exit 0; \
 	fi; \
@@ -1568,7 +1735,17 @@ test-helper: $(TCG_MAPPER)
 		echo "      override with HELPER_EXAMPLE= HELPER_LINK_OBJ= HELPER_ELF_ADD_MAPS= HELPER_QEMU="; \
 		exit 0; \
 	fi; \
+	rm -rf "$(HELPER_SCRATCH)"; \
 	mkdir -p "$(HELPER_OUT)"; \
+	rm -f "$(HELPER_OUT)"/*.status "$(HELPER_OUT)"/*.log; \
+	jobs="$(HELPER_JOBS)"; \
+	case "$$jobs" in ''|*[!0-9]*) jobs=4 ;; esac; \
+	[ "$$jobs" -ge 1 ] || jobs=1; \
+	jarg="-j$$jobs"; jobs_disp="$$jobs"; \
+	if [ "$$jobs" -gt 1 ] && [ -n "$(findstring jobserver,$(MAKEFLAGS))" ]; then \
+		jarg=""; jobs_disp="outer jobserver"; \
+	fi; \
+	goals="$(strip $(HELPER_CASE_GOALS))"; \
 	echo "==================================================================="; \
 	echo "tests/helper: $(words $(HELPER_CASES)) case(s), TEST_ARCH=$(TEST_ARCH)"; \
 	echo "elf_add_maps          : $(HELPER_ELF_ADD_MAPS)"; \
@@ -1576,126 +1753,28 @@ test-helper: $(TCG_MAPPER)
 	echo "qemu                  : $(HELPER_QEMU)"; \
 	echo "env-reg cases         : $(HELPER_ENV_REG_GLOB)"; \
 	echo "env-reg mapper flag   : $(HELPER_ENV_REG_MAPPER_FLAGS)"; \
+	echo "parallel jobs         : $$jobs_disp (HELPER_JOBS=1 to serialise)"; \
 	echo "==================================================================="; \
+	if [ -n "$$goals" ]; then \
+		$(MAKE) --no-print-directory -f $(TOP_MAKEFILE) -k $$jarg $$goals || true; \
+	fi; \
 	rc=0; pass=0; fail=0; skip=0; \
 	for tir in $(HELPER_CASES); do \
-	name=$$(basename "$$tir" .tir); \
-	exp="$${tir%.tir}.exp"; \
-	expnorm="$(HELPER_OUT)/$$name.exp.norm"; \
-	actnorm="$(HELPER_OUT)/$$name.act.norm"; \
-	diffout="$(HELPER_OUT)/$$name.diff"; \
-	echo "==> $$tir"; \
-	if [ ! -f "$$exp" ]; then \
-	echo "SKIP: $$tir (no $$exp)"; \
-	skip=$$((skip+1)); continue; \
-	fi; \
-	rm -rf "$(HELPER_SCRATCH)"; \
-	mkdir -p "$(HELPER_SCRATCH)"; \
-	if ! cp -f "$$tir" "$(HELPER_SCRATCH)/" 2> "$(HELPER_OUT)/$$name.cp.err"; then \
-	echo "FAIL: $$tir (could not stage .tir into scratch)"; \
-	fail=$$((fail+1)); rc=1; continue; \
-	fi; \
-	$(HELPER_MAPPER_EXTRA_SH) \
-	if [ -n "$$extra_mapper" ]; then \
-	echo "    tcg_mapper extra flags: $$extra_mapper"; \
-	fi; \
-	if ! $(TCG_MAPPER) $$extra_mapper "$(HELPER_SCRATCH)/$$name.tir" > "$(HELPER_OUT)/$$name.mapper.out" 2> "$(HELPER_OUT)/$$name.mapper.err"; then \
-	echo "FAIL: $$tir (tcg_mapper - see $(HELPER_OUT)/$$name.mapper.err)"; \
-	tail -n 20 "$(HELPER_OUT)/$$name.mapper.err"; \
-	fail=$$((fail+1)); rc=1; continue; \
-	fi; \
-	if ! $(HELPER_LINK_OBJ) "$(HELPER_SCRATCH)" > "$(HELPER_OUT)/$$name.link.out" 2> "$(HELPER_OUT)/$$name.link.err"; then \
-	echo "FAIL: $$tir (native_link_obj.pl - see $(HELPER_OUT)/$$name.link.err)"; \
-	tail -n 20 "$(HELPER_OUT)/$$name.link.err"; \
-	fail=$$((fail+1)); rc=1; continue; \
-	fi; \
-	if ! cp -f "$(HELPER_EXAMPLE)" "$(HELPER_SCRATCH)/" 2> "$(HELPER_OUT)/$$name.example.err"; then \
-	echo "FAIL: $$tir (could not stage example)"; \
-	fail=$$((fail+1)); rc=1; continue; \
-	fi; \
-	pre="$(HELPER_SCRATCH)/$(HELPER_AOT_PRE)"; \
-	if [ ! -f "$$pre" ]; then \
-	echo "FAIL: $$tir (native_link_obj.pl did not produce $$pre)"; \
-	echo "       files in scratch:"; ls -l "$(HELPER_SCRATCH)"; \
-	tail -n 20 "$(HELPER_OUT)/$$name.link.err"; \
-	fail=$$((fail+1)); rc=1; continue; \
-	fi; \
-	if ! $(HELPER_ELF_ADD_MAPS) "$$pre" -o "$(HELPER_SCRATCH)/$(HELPER_AOT_IMAGE)" > "$(HELPER_OUT)/$$name.maps.out" 2> "$(HELPER_OUT)/$$name.maps.err"; then \
-	echo "FAIL: $$tir (elf_add_maps - see $(HELPER_OUT)/$$name.maps.err)"; \
-	tail -n 20 "$(HELPER_OUT)/$$name.maps.err"; \
-	fail=$$((fail+1)); rc=1; continue; \
-	fi; \
-	if [ ! -f "$(HELPER_SCRATCH)/$(HELPER_AOT_IMAGE)" ]; then \
-	echo "FAIL: $$tir (elf_add_maps did not produce $(HELPER_AOT_IMAGE))"; \
-	tail -n 20 "$(HELPER_OUT)/$$name.maps.err"; \
-	fail=$$((fail+1)); rc=1; continue; \
-	fi; \
-	log="$(HELPER_SCRATCH)/aot.log"; \
-	qrc=0; \
-	$(HELPER_QEMU) -d aot -D "$$log" "$(HELPER_SCRATCH)/example" > "$(HELPER_OUT)/$$name.qemu.out" 2> "$(HELPER_OUT)/$$name.qemu.err" || qrc=$$?; \
-	echo "$$qrc" > "$(HELPER_OUT)/$$name.qemu.exitcode"; \
-	if [ "$$qrc" -ne 0 ] && [ "$(HELPER_QEMU_STRICT)" = 1 ]; then \
-	echo "FAIL: $$tir (qemu-x86_64 exited $$qrc - see $(HELPER_OUT)/$$name.qemu.err)"; \
-	tail -n 20 "$(HELPER_OUT)/$$name.qemu.err"; \
-	fail=$$((fail+1)); rc=1; continue; \
-	fi; \
-	if [ "$$qrc" -ne 0 ]; then \
-	echo "       note: qemu-x86_64 exited $$qrc (guest status); checking aot.log instead"; \
-	fi; \
-	if [ ! -s "$$log" ]; then \
-	echo "FAIL: $$tir (no aot.log produced; qemu exited $$qrc)"; \
-	tail -n 20 "$(HELPER_OUT)/$$name.qemu.err"; \
-	fail=$$((fail+1)); rc=1; continue; \
-	fi; \
-	cp -f "$$log" "$(HELPER_OUT)/$$name.aot.log"; \
-	dumpline=$$(grep -E 'FUNC=' "$$log" | tail -n 1); \
-	if [ -z "$$dumpline" ]; then \
-	echo "FAIL: $$tir (no register dump line in aot.log; qemu exited $$qrc)"; \
-	echo "       tail of aot.log:"; tail -n 5 "$$log"; \
-	tail -n 20 "$(HELPER_OUT)/$$name.qemu.err"; \
-	fail=$$((fail+1)); rc=1; continue; \
-	fi; \
-	last="$$dumpline"; \
-	: > "$$expnorm"; : > "$$actnorm"; \
-	while IFS= read -r line || [ -n "$$line" ]; do \
-	case "$$line" in \
-	''|\#*) continue ;; \
-	esac; \
-	case "$$line" in \
-	*:*) key=$${line%%:*}; val=$${line#*:} ;; \
-	*=*) key=$${line%%=*}; val=$${line#*=} ;; \
-	*) continue ;; \
-	esac; \
-	key=$$(printf '%s' "$$key" | sed 's/[[:space:]]//g'); \
-	val=$$(printf '%s' "$$val" | sed 's/[[:space:]]//g' | sed 's/^[$$]//'); \
-	case "$$val" in 0[xX]*) val=$${val#??} ;; esac; \
-	case "$$val" in *-*) lo=$${val%%-*}; hi=$${val#*-}; val="$$hi$$lo" ;; esac; \
-	val=$$(printf '%s' "$$val" | tr 'A-Z' 'a-z' | sed 's/^0*//'); \
-	[ -n "$$val" ] || val=0; \
-	av=""; \
-	for tok in $$last; do \
-	case "$$tok" in "$$key"=*) av=$${tok#*=}; break ;; esac; \
-	done; \
-	if [ -n "$$av" ]; then \
-	case "$$av" in *-*) lo=$${av%%-*}; hi=$${av#*-}; av="$$hi$$lo" ;; esac; \
-	av=$$(printf '%s' "$$av" | tr 'A-Z' 'a-z' | sed 's/^0*//'); \
-	[ -n "$$av" ] || av=0; \
-	else \
-	av="<MISSING>"; \
-	fi; \
-	printf '%s=%s\n' "$$key" "$$val" >> "$$expnorm"; \
-	printf '%s=%s\n' "$$key" "$$av" >> "$$actnorm"; \
-	done < "$$exp"; \
-	if diff -u "$$expnorm" "$$actnorm" > "$$diffout"; then \
-	echo "PASS: $$tir"; pass=$$((pass+1)); \
-	else \
-	echo "FAIL: $$tir (register mismatch vs $$exp)"; \
-	cat "$$diffout"; \
-	fail=$$((fail+1)); rc=1; \
-	fi; \
+		name=$$(basename "$$tir" .tir); \
+		log="$(HELPER_OUT)/$$name.log"; \
+		st="$(HELPER_OUT)/$$name.status"; \
+		if [ -f "$$log" ]; then cat "$$log"; fi; \
+		status=FAIL; \
+		if [ -f "$$st" ]; then status=$$(cat "$$st"); fi; \
+		case "$$status" in \
+			PASS) pass=$$((pass+1)) ;; \
+			SKIP) skip=$$((skip+1)) ;; \
+			*) fail=$$((fail+1)); rc=1; \
+			   if [ ! -f "$$st" ]; then echo "FAIL: $$tir (case did not produce a result)"; fi ;; \
+		esac; \
 	done; \
 	echo "-------------------------------------------------------------------"; \
-	echo "tests/helper [$(TEST_ARCH)]: $$pass passed, $$fail failed, $$skip skipped"; \
+	echo "tests/helper [$(TEST_ARCH)]: $$pass passed, $$fail failed, $$skip skipped (jobs=$$jobs)"; \
 	exit $$rc
 
 # ============================================================================
@@ -1999,7 +2078,7 @@ coverage-open: coverage-report
 	test-san test-expand-tcg-ir-san test-llvm-ir-san san-build check-san \
 	test-expand-tcg-ir-update \
 	test-asm test-asm-update test-asm-san \
-	test-helper \
+	test-helper $(HELPER_CASE_GOALS) \
 	coverage cov-build cov-run cov-reset coverage-report coverage-open \
 	clean clean-all clean-local clean-qemu-source clean-template \
 	qemu-cpu-sizes check-qemu-cpu-size-build \
