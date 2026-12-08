@@ -1491,7 +1491,7 @@ EOF
     print OUT "$qemuaot_vec_declare, ".$qemuaot_gp_params_map{"cpu_param"}." cpu_param";
     my $func_ptr = $funcs{$f};
     foreach my $si (@{$func_ptr->{'SCALAR_ARGS'}}) {
-      print OUT ", unsigned long $si->{'VAR_NAME'}";
+      print OUT ", $si->{'TYPE'} $si->{'VAR_NAME'}";
     }
     my $total_arg_cnt = $#{$func_ptr->{'SCALAR_ARGS'}} + 2;
     die "" if $total_arg_cnt > 6;
