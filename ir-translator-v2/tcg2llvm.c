@@ -842,17 +842,17 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
     LLVMTypeRef f_type = NULL;
     LLVMValueRef loaded_fn = NULL;
     bool callee_scalable = false;
+    LLVMTypeRef arg_types[XREG_MAX + 2 * XMM_COUNT + 1/*CPU*/ + MAX_ADDED_ARGS] = {NULL};
+    int arg_cnt = 0;
+    for (int i = 0; i < (XREG_MAX + 2 * XMM_COUNT); ++i) {
+        arg_types[arg_cnt++] = get_llvm_type(qemuaot_default_param_type[i]);
+    }
+    arg_types[arg_cnt++] = LLVMPointerType(get_llvm_type(LLVMInt64), 0);
     if (u->operands[0].kind == OP_SLOT && u->operands[0].slot.type == SUB_SLOT_TMP) {
         int func_slot = u->operands[0].slot.idx;
         assert(stack->tmp.alloca[func_slot] != NULL);
         f_type = stack->tmp.llvm_ty[func_slot];
         if (stack->tmp.tcg_ty[func_slot] != LLVMFuncPtr) {
-            LLVMTypeRef arg_types[XREG_MAX + 2 * XMM_COUNT + 1/*CPU*/ + MAX_ADDED_ARGS] = {NULL};
-            int arg_cnt = 0;
-            for (int i = 0; i < (XREG_MAX + 2 * XMM_COUNT); ++i) {
-                arg_types[arg_cnt++] = get_llvm_type(qemuaot_default_param_type[i]);
-            }
-            arg_types[arg_cnt++] = LLVMPointerType(get_llvm_type(LLVMInt64), 0);
             f_type = LLVMFunctionType(LLVMVoidType(), arg_types, arg_cnt, 0);
         } else {
             unsigned N = LLVMCountParamTypes(f_type);
@@ -861,17 +861,25 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
             if (LLVMGetTypeKind(P[XREG_MAX]) == LLVMScalableVectorTypeKind) {
                 callee_scalable = true;
             }
+            for (int i = XREG_MAX + 2 * XMM_COUNT + 1; i < N; ++i) {
+                assert(LLVMGetTypeKind(P[i]) == LLVMIntegerTypeKind);
+                if (LLVMGetIntTypeWidth(P[i]) == 8) {
+                    arg_types[arg_cnt++] = get_llvm_type(LLVMInt8);
+                } else if (LLVMGetIntTypeWidth(P[i]) == 16) {
+                    arg_types[arg_cnt++] = get_llvm_type(LLVMInt16);
+                } else if (LLVMGetIntTypeWidth(P[i]) == 32) {
+                    arg_types[arg_cnt++] = get_llvm_type(LLVMInt32);
+                } else if (LLVMGetIntTypeWidth(P[i]) == 64) {
+                    arg_types[arg_cnt++] = get_llvm_type(LLVMInt64);
+                } else {
+                    assert(0);
+                }
+            }
             free(P);
         }
         loaded_fn = LLVMBuildLoad2(builder, LLVMPointerType(f_type, 0), stack->tmp.alloca[func_slot], assemble_name_2(&var_name[0], sizeof(var_name), prefix, "loaded_fn"));
     } else {
         assert(u->operands[0].kind == OP_ARG && u->operands[0].argidx == -1);
-        LLVMTypeRef arg_types[XREG_MAX + 2 * XMM_COUNT + 1/*CPU*/ + MAX_ADDED_ARGS] = {NULL};
-        int arg_cnt = 0;
-        for (int i = 0; i < (XREG_MAX + 2 * XMM_COUNT); ++i) {
-            arg_types[arg_cnt++] = get_llvm_type(qemuaot_default_param_type[i]);
-        }
-        arg_types[arg_cnt++] = LLVMPointerType(get_llvm_type(LLVMInt64), 0);
         for (int i = (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + 1) : TCG_CALL_PREFIX_COUNT);
              i < u->operand_count; ++i) {
             assert(u->operands[i].kind == OP_SLOT);
@@ -883,7 +891,7 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
     }
 
     LLVMValueRef call_args[XREG_MAX + 2 * XMM_COUNT + 1/*CPU*/ + MAX_ADDED_ARGS] = {NULL};
-    int arg_cnt = 0;
+    arg_cnt = 0;
     for (int i = 0; i < XREG_MAX; ++i) {
         if (stack->xreg.alloca[i]) {
             call_args[arg_cnt++] = load_from_stack_as_type(&stack->xreg, i, stack->xreg.tcg_ty[i], prefix, qemuaot_default_stack_alloca_name[i]);
@@ -892,16 +900,16 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
         }
     }
     for (int i = 0; i < (2 * XMM_COUNT); ++i) {
-        LLVMValueRef param = NULL;
+        LLVMValueRef arg = NULL;
         if (stack->vector.alloca[i]) {
-            param = load_from_stack_as_type(&stack->vector, i, stack->vector.tcg_ty[i], prefix, qemuaot_default_stack_alloca_name[XREG_MAX + i]);
+            arg = load_from_stack_as_type(&stack->vector, i, stack->vector.tcg_ty[i], prefix, qemuaot_default_stack_alloca_name[XREG_MAX + i]);
         } else {
-            param = LLVMGetParam(F, (XREG_MAX + i));
+            arg = LLVMGetParam(F, (XREG_MAX + i));
         }
         if (callee_scalable) {
-            param = insert_into_scalable_vector(param, qemuaot_default_param_type[XREG_MAX + i], prefix);
+            arg = insert_into_scalable_vector(arg, qemuaot_default_param_type[XREG_MAX + i], prefix);
         }
-        call_args[arg_cnt++] = param;
+        call_args[arg_cnt++] = arg;
     }
     call_args[arg_cnt++] = LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT));
     assert(u->operands[TCG_CALL_OUT_FLAG_IDX].kind == OP_IMM);
@@ -916,7 +924,16 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
                 call_args[arg_cnt++] = LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT + 1 + u->operands[i].argidx));
             }
         } else if (u->operands[i].kind != OP_VEC) {
-            call_args[arg_cnt++] = get_input_val_for_operand(&u->operands[i], stack, prefix);
+            LLVMValueRef arg = get_input_val_for_operand(&u->operands[i], stack, prefix);
+            LLVMTypeRef arg_type = LLVMTypeOf(arg);
+            assert(LLVMGetTypeKind(arg_type) == LLVMIntegerTypeKind);
+            assert(LLVMGetTypeKind(arg_types[arg_cnt]) == LLVMIntegerTypeKind);
+            if (LLVMGetIntTypeWidth(arg_type) < LLVMGetIntTypeWidth(arg_types[arg_cnt])) {
+                arg = LLVMBuildZExt(builder, arg, arg_types[arg_cnt], assemble_name_2(&var_name[0], sizeof(var_name), prefix, "arg_zext"));
+            } else if (LLVMGetIntTypeWidth(arg_type) > LLVMGetIntTypeWidth(arg_types[arg_cnt])) {
+                arg = LLVMBuildTrunc(builder, arg, arg_types[arg_cnt], assemble_name_2(&var_name[0], sizeof(var_name), prefix, "arg_trunc"));
+            }
+            call_args[arg_cnt++] = arg;
         }
     }
     LLVMValueRef call_inst = BUILD_CALL2(builder, f_type, loaded_fn, call_args, arg_cnt, u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? assemble_name_2(&var_name[0], sizeof(var_name), prefix, "cr") : "");
@@ -952,14 +969,28 @@ void translate_call_default(LLVMBuilderRef builder, LLVMValueRef F, FuncInstrLis
             } else {
                 assert((XREG_MAX + 2 * XMM_COUNT + 1 + u->operands[i].argidx) < LLVMCountParams(F));
                 assert(f->added_param_type[u->operands[i].argidx] <= LLVMInt64);
-                LLVMValueRef param = LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT + 1 + u->operands[i].argidx));
-                if (f->added_param_type[u->operands[i].argidx] < LLVMInt64) {
-                    param = LLVMBuildZExt(builder, param, get_llvm_type(LLVMInt64), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "param_zext"));
+                LLVMValueRef arg = LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT + 1 + u->operands[i].argidx));
+                assert(arg_cnt < MAX_ADDED_ARGS);
+                assert(helper_arg_type[h][arg_cnt] != LLVMInvalidType);
+                if (f->added_param_type[u->operands[i].argidx] < helper_arg_type[h][arg_cnt]) {
+                    arg = LLVMBuildZExt(builder, arg, get_llvm_type(helper_arg_type[h][arg_cnt]), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "arg_zext"));
+                } else if (f->added_param_type[u->operands[i].argidx] > helper_arg_type[h][arg_cnt]) {
+                    arg = LLVMBuildTrunc(builder, arg, get_llvm_type(helper_arg_type[h][arg_cnt]), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "arg_trunc"));
                 }
-                call_args[arg_cnt++] = param;
+                call_args[arg_cnt++] = arg;
             }
         } else {
-            call_args[arg_cnt++] = get_input_val_for_operand(&u->operands[i], stack, prefix);
+            LLVMValueRef arg = get_input_val_for_operand(&u->operands[i], stack, prefix);
+            LLVMTypeRef arg_type = LLVMTypeOf(arg);
+            assert(arg_cnt < MAX_ADDED_ARGS);
+            assert(helper_arg_type[h][arg_cnt] != LLVMInvalidType);
+            LLVMTypeRef arg_type_exp = get_llvm_type(helper_arg_type[h][arg_cnt]);
+            if (LLVMGetIntTypeWidth(arg_type) < LLVMGetIntTypeWidth(arg_type_exp)) {
+                arg = LLVMBuildZExt(builder, arg, arg_type_exp, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "arg_zext"));
+            } else if (LLVMGetIntTypeWidth(arg_type) > LLVMGetIntTypeWidth(arg_type_exp)) {
+                arg = LLVMBuildTrunc(builder, arg, arg_type_exp, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "arg_trunc"));
+            }
+            call_args[arg_cnt++] = arg;
         }
     }
     setup_env_for_stack_switch(builder, stack, prefix);

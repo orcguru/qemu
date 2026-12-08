@@ -78,7 +78,7 @@ brcond_i64 loc18,$0xffffffffffffffff,tsteq,$L0
 add_i64 loc6,env,$0x4a0
 add_i64 loc8,env,$0x4a0
 add_i64 loc9,env,$0xb60
-call rdrand,$0x0,$1,loc1,loc6,loc8,loc9
+call rdrand,$0x0,$1,loc1,env
 set_label $L0
 mov_i64 loc2,rdi
 qemu_st_i64 loc0,loc2,noat+un+leq,2

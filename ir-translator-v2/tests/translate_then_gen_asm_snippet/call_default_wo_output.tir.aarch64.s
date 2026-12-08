@@ -11,7 +11,7 @@ Fx0:                                    // @Fx0
 	ldr	x15, [x15, :got_lo12:Fx0_1]
 	ldr	x18, [x25, #11464]
 	add	x4, x25, x14
-	mov	x14, xzr
+	mov	w14, wzr
 	stur	x5, [x18, #-16]
 	b	trampoline_helper_fsave
 .Lfunc_end0:
@@ -34,7 +34,7 @@ trampoline_helper_fsave:                // @trampoline_helper_fsave
 	mov	x16, x8
 	//NO_APP
 	str	w2, [x25, #11640]
-	mov	x2, x14
+	mov	w2, w14
 	str	x15, [sp, #8]                   // 8-byte Folded Spill
 	str	x6, [x25, #11472]
 	str	x7, [x25, #11480]

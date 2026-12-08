@@ -867,7 +867,8 @@ void setup_additional_param(FuncInstrList *f, HelperType h, bool with_nc, bool w
  * Setup additional argument type and name for
  * runtime trampoline with next_call
  */
-void setup_additional_runtime_param(FuncInstrList *f, int argc, bool with_nc) {
+void setup_additional_runtime_param(FuncInstrList *f, int argc, bool with_nc,
+                                    const UnifiedInstr *u, HelperType h) {
     int cnt = 0;
     cnt = argc;
     if (with_nc)
@@ -875,8 +876,14 @@ void setup_additional_runtime_param(FuncInstrList *f, int argc, bool with_nc) {
     f->added_param_count = cnt;
     f->added_param_type = (LLVMType *)malloc(cnt * sizeof(LLVMType));
     f->added_param_name = (const char **)malloc(cnt * sizeof(const char *));
+    int arg_type_idx = 0;
     for (int i = 0; i < cnt; ++i) {
-        f->added_param_type[i] = LLVMInt64;
+        if (i < argc) {
+            assert(helper_arg_type[h][arg_type_idx] != LLVMInvalidType);
+            f->added_param_type[i] = helper_arg_type[h][arg_type_idx++];
+        } else {
+            f->added_param_type[i] = LLVMInt64;
+        }
     }
     memcpy(f->added_param_name, &(helper_runtime_arg_name[0]), argc * sizeof(const char *));
     if (with_nc) {
@@ -1413,7 +1420,7 @@ int create_trampoline_for_runtime(TcgContext *ctx,
     func_list_append(&result, nc);
 
     // Setup params for LLVM IR
-    setup_additional_runtime_param(&result, argc, will_return_back);
+    setup_additional_runtime_param(&result, argc, will_return_back, u, h);
 
     if (!will_return_back) {
         ctx->llvm_func_set.lists[func_idx] = result;

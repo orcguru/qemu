@@ -5,13 +5,10 @@
 	.type	Fx0,@function
 Fx0:                                    // @Fx0
 // %bb.0:                               // %entry
-	adrp	x15, :got:Fx0_1
+	adrp	x5, :got:Fx0_1
 	mov	w14, #11472                     // =0x2cd0
-	mov	w18, #12656                     // =0x3170
-	ldr	x15, [x15, :got_lo12:Fx0_1]
+	ldr	x5, [x5, :got_lo12:Fx0_1]
 	add	x4, x25, x14
-	add	x5, x25, x18
-	mov	w14, #66                        // =0x42
 	b	trampoline_helper_rdrand
 .Lfunc_end0:
 	.size	Fx0, .Lfunc_end0-Fx0
@@ -27,14 +24,10 @@ trampoline_helper_rdrand:               // @trampoline_helper_rdrand
 	str	x0, [x25, #11624]
 	mov	x0, x4
 	add	x8, x25, x8
-	str	x1, [x25, #11616]
-	mov	x1, x5
+	str	x5, [sp, #8]                    // 8-byte Folded Spill
 	//APP
 	mov	x16, x8
 	//NO_APP
-	str	w2, [x25, #11640]
-	mov	x2, x14
-	str	x15, [sp, #8]                   // 8-byte Folded Spill
 	str	x6, [x25, #11472]
 	str	x7, [x25, #11480]
 	str	x9, [x25, #11496]
@@ -50,6 +43,8 @@ trampoline_helper_rdrand:               // @trampoline_helper_rdrand
 	str	x26, [x25, #11576]
 	str	x27, [x25, #11584]
 	str	x28, [x25, #11592]
+	str	x1, [x25, #11616]
+	str	w2, [x25, #11640]
 	str	x3, [x25, #11600]
 	str	q0, [x25, #12336]
 	str	q1, [x25, #12352]

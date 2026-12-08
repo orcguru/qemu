@@ -69,9 +69,7 @@ sub_i64 [t12],t11,0x40
 qemu_st_i64 t7,t12,attr-stg:ATOM_IFALIGN:ALIGN_16:ZERO:SRC8B
 func_addr t16,0x0,0x2
 func_addr t17,0x0,0x1
-add_i64 [t18],env,0x4a0
-add_i64 [t19],env,0x4a0
-tail_call_qemuaot t16,t18,t19,env:0xb60,t17 VEC_ARGS:
+tail_call_qemuaot t16,env,t17 VEC_ARGS:
 set_label L2
 add_i64 [rip],rip,0x3b
 func_addr t15,0xa8d7a,0x0
@@ -155,7 +153,7 @@ st_vec v128,e8,v24,env:0x660
 st_vec v128,e8,v25,env:0x670
 st_vec v128,e8,v26,env:0x6a0
 st_vec v128,e8,v27,env:0x6b0
-call_default helper_rdrand,[t2],arg0,arg1,arg2
+call_default helper_rdrand,[t2],arg0
 ld_i64 [rax],env
 ld_i64 [rcx],env:0x8
 ld_i64 [rdx],env:0x10

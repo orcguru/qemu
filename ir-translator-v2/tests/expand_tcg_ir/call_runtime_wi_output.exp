@@ -2,8 +2,7 @@ FINAL:0x0 EXT:
 FUNC:0 N0
 func_addr t3,0x0,0x2
 func_addr t4,0x0,0x1
-add_i64 [t5],env,0x4a0
-tail_call_qemuaot t3,env,t5,0x42,t4 VEC_ARGS:
+tail_call_qemuaot t3,env,t4 VEC_ARGS:
 
 FUNC:0 N1
 mov_i64 [t1],__last_arg__
@@ -58,7 +57,7 @@ st_vec v128,e8,v24,env:0x660
 st_vec v128,e8,v25,env:0x670
 st_vec v128,e8,v26,env:0x6a0
 st_vec v128,e8,v27,env:0x6b0
-call_default helper_rdrand,[t1],arg0,arg1,arg2
+call_default helper_rdrand,[t1],arg0
 ld_i64 [rax],env
 ld_i64 [rcx],env:0x8
 ld_i64 [rdx],env:0x10

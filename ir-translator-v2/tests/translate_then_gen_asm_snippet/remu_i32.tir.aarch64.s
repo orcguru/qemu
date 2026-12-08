@@ -14,7 +14,7 @@ Fx0:                                    // @Fx0
 	b	Fx55aa
 .LBB0_2:                                // %bb_L0
 	mov	w14, #11472                     // =0x2cd0
-	mov	x5, xzr
+	mov	w5, wzr
 	add	x4, x25, x14
 	b	trampoline_helper_raise_exception
 .Lfunc_end0:
@@ -32,7 +32,7 @@ trampoline_helper_raise_exception:      // @trampoline_helper_raise_exception
 	mov	x0, x4
 	add	x8, x25, x8
 	str	x1, [x25, #11616]
-	mov	x1, x5
+	mov	w1, w5
 	//APP
 	mov	x16, x8
 	//NO_APP

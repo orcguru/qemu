@@ -928,9 +928,11 @@ LLVMValueRef get_or_add_func_with_default_cc(HelperType h, const UnifiedInstr *u
         int arg_cnt = 0;
         assert(u->operands[TCG_CALL_OUT_FLAG_IDX].kind == OP_IMM);
         assert(u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 0 || u->operands[TCG_CALL_PREFIX_COUNT].kind == OP_SLOT);
+        int arg_type_idx = 0;
         for (int i = (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + 1) : TCG_CALL_PREFIX_COUNT);
              i < u->operand_count; ++i) {
-            arg_types[arg_cnt++] = get_llvm_type(LLVMInt64);
+            assert(helper_arg_type[h][arg_type_idx] != LLVMInvalidType);
+            arg_types[arg_cnt++] = get_llvm_type(helper_arg_type[h][arg_type_idx++]);
         }
         assert(arg_cnt <= MAX_ADDED_ARGS);
         assert(u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 0 || u->operands[TCG_CALL_PREFIX_COUNT].slot.op_type == helper_return_type[h]);
