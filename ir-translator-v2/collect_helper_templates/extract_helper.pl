@@ -2310,7 +2310,25 @@ sub get_statements
             my $type_name = $fc->{$call_target};
             $type_name =~ s/\s+/_/g;
             if ($func_ptr->{'HELPER_INTERFACE'}) {
-              $body = $body."($type_name)(trigger_exception = 1)";
+              #$body = $body."($type_name)(trigger_exception = 1)";
+              # Do immediately return for div family
+              $body = $body."do {\n";
+              foreach my $rk (sort {$a cmp $b} keys %{$func_ptr->{'RESTORE_INFO'}}) {
+                $body = $body."  $func_ptr->{'RESTORE_INFO'}->{$rk} = $rk;\n";
+              }
+              $body = $body."  return ((FUNC_EXCEPTION_RET)exception_return)(";
+              foreach my $p (@qemuaot_gp_params) {
+                $body = $body."$p, ";
+              }
+              $body =~ s/,\s+$/ /;
+              $body = $body.$qemuaot_vec_invoke.", cpu_param";
+              foreach my $si (@{$func_ptr->{'SCALAR_ARGS'}}) {
+                $body = $body.", backup_$si->{'VAR_NAME'}";
+              }
+              my $total_arg_cnt = $#{$func_ptr->{'SCALAR_ARGS'}} + 2;
+              die "" if $total_arg_cnt > 6;
+              $body = $body.", (unsigned long)normal_return);\n";
+              $body = $body."} while(0)\n";
             } else {
               $body = $body."($type_name)(*trigger_exception_ptr = 1)";
             }
