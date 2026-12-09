@@ -1354,8 +1354,10 @@ test-asm-update: $(TCG_MAPPER)
 # Suite 4: tests/helper  (end-to-end helper execution under qemu-x86_64)
 #
 # Every case is a <helper_name>.tir file plus a <helper_name>.exp file holding
-# the expected final CPU state.  The .exp results are stable over time, so
-# unlike the other suites there is deliberately NO *-update target here.
+# either the expected final CPU state, or (for exception scenarios) one or more
+# expected QEMU stderr messages - or both.  The .exp results are stable over
+# time, so unlike the other suites there is deliberately NO *-update target
+# here.  See "stderr scenarios" below for the new .exp syntax.
 #
 # Per case, ITS OWN scratch directory is rebuilt from scratch and the full AOT
 # pipeline is run (exactly the manual sequence, with <name> substituted):
@@ -1403,9 +1405,12 @@ test-asm-update: $(TCG_MAPPER)
 #     logs in the usual sorted order, so parallel output never interleaves.
 #   * qemu-x86_64 is a user-mode emulator: it returns the GUEST's exit status,
 #     which is routinely non-zero for these harnesses.  The authoritative
-#     success signal is the register dump in aot.log, NOT the process status.
-#     The exit code is saved to <name>.qemu.exitcode for debugging; set
+#     success signal is whatever <name>.exp asks for - a register dump in
+#     aot.log, a stderr message, or both - NOT the process status.  The exit
+#     code is saved to <name>.qemu.exitcode for debugging; set
 #     HELPER_QEMU_STRICT=1 if you want a non-zero status to fail the case.
+#     (Exception scenarios need the default HELPER_QEMU_STRICT=0, since the
+#     whole point is that qemu-user reports a guest signal / non-zero exit.)
 #
 # The register dump is the LAST line containing "FUNC=" (QEMU writes helper
 # lookup tables and AOT load messages before it, and may append trailing
@@ -1432,6 +1437,52 @@ test-asm-update: $(TCG_MAPPER)
 # written out as <REG>=<value> files and diff -u'd, so a mismatch shows a
 # readable register-by-register diff rather than a wall of QEMU output.
 #
+# ----- stderr scenarios ------------------------------------------------------
+# Some helpers deliberately trigger a guest exception.  For those there is no
+# meaningful final register dump: the expected behaviour is a QEMU diagnostic
+# printed on stderr, e.g.
+#
+#     qemu: uncaught target signal 8 (Floating point exception) - core dumped
+#
+# Put that message into <name>.exp using any of these directives (names are
+# case-insensitive, leading/trailing whitespace around <text> is trimmed):
+#
+#     STDERR:<text>              literal substring; must appear in qemu output
+#     STDERR_LITERAL:<text>      alias of STDERR
+#     STDERR_CONTAINS:<text>     alias of STDERR
+#     STDERR_REGEX:<ere>         POSIX extended regex; must match a line
+#     STDERR_RE:<ere>            alias of STDERR_REGEX
+#     qemu:<text>                bare QEMU message; shorthand for
+#                                STDERR:qemu:<text> (the "qemu:" is KEPT)
+#
+# <text> is used verbatim: colons, parentheses, hyphens, spaces and case are
+# preserved, and it is NOT passed through the hex/vector normaliser.  Matching
+# is done against <name>.qemu.all, the concatenation of <name>.qemu.err and
+# <name>.qemu.out (stderr is the primary source; stdout is included so a QEMU
+# build that routes the diagnostic there still matches).  Literal matching uses
+# grep -F, regex matching uses grep -E.  Several directives may be present and
+# ALL must match; use STDERR_REGEX with '|' when a host emits one of several
+# variants.
+#
+# A .exp may MIX register lines and STDERR lines - both halves are checked and
+# both must pass.  When there are NO register lines, aot.log and its FUNC=
+# dump line are NOT required (a crashing guest often never writes one) and the
+# case passes as soon as every STDERR expectation matched.  A .exp containing
+# neither kind of expectation is a FAIL rather than a vacuous pass.
+#
+# Example tests/helper/helper_div_by_zero.exp (either form works):
+#
+#     # divide-by-zero helper: expect SIGFPE from qemu-user
+#     STDERR:qemu: uncaught target signal 8 (Floating point exception) - core dumped
+#
+#     qemu: uncaught target signal 8 (Floating point exception) - core dumped
+#
+# Mixed example: a register value AND a diagnostic must both be observed:
+#
+#     XMM3:$0xc787c686c585c484c383c282c181c080
+#     STDERR:qemu: uncaught target signal 8 (Floating point exception) - core dumped
+
+#
 # This suite is architecture INDEPENDENT: aarch64 and riscv64 run the exact
 # same commands.  TEST_ARCH is only printed for information (the other suites
 # still use it to pick their goldens).
@@ -1453,6 +1504,7 @@ test-asm-update: $(TCG_MAPPER)
 #   make test-helper STRESS_EXCEPTION=1            # add --stress-exception=on
 #   make test STRESS_EXCEPTION=on                  # propagates through test-san
 #                                                 # and coverage too
+#   make test-helper ONLY=helper_div_by_zero       # a STDERR:-only scenario
 #
 # The extra mapper flags are computed INSIDE the test-helper recipe, so they
 # also apply when the suite is run through `make test-san` (sanitized mapper)
@@ -1464,9 +1516,14 @@ test-asm-update: $(TCG_MAPPER)
 #   tests/helper/out/<name>.log                   <- captured output of the case
 #   tests/helper/out/<name>.status                <- PASS / FAIL / SKIP verdict
 #   tests/helper/out/<name>.aot.log              <- copy of that case's dump
-#   tests/helper/out/<name>.{exp,act}.norm       <- normalised, diffed
+#   tests/helper/out/<name>.{exp,act}.norm       <- normalised registers, diffed
 #   tests/helper/out/<name>.diff
+#   tests/helper/out/<name>.reg.exp              <- register lines extracted
+#   tests/helper/out/<name>.stderr.{lit,re}      <- stderr expectations extracted
+#   tests/helper/out/<name>.stderr.{exp,act}.norm
+#   tests/helper/out/<name>.stderr.diff          <- stderr expectation diff
 #   tests/helper/out/<name>.{mapper,link,maps,qemu}.{out,err}
+#   tests/helper/out/<name>.qemu.all             <- qemu.err + qemu.out
 #   tests/helper/out/<name>.qemu.exitcode     <- qemu's (guest) exit status
 # ----------------------------------------------------------------------------
 
@@ -1632,6 +1689,45 @@ $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
 		echo "SKIP: $$tir (no $$exp)"; \
 		exit 0; \
 	fi; \
+	regexp="$(HELPER_OUT)/$$name.reg.exp"; \
+	stderrlit="$(HELPER_OUT)/$$name.stderr.lit"; \
+	stderrre="$(HELPER_OUT)/$$name.stderr.re"; \
+	stdexp="$(HELPER_OUT)/$$name.stderr.exp.norm"; \
+	sdact="$(HELPER_OUT)/$$name.stderr.act.norm"; \
+	stddiff="$(HELPER_OUT)/$$name.stderr.diff"; \
+	qemu_all="$(HELPER_OUT)/$$name.qemu.all"; \
+	: > "$$regexp"; : > "$$stderrlit"; : > "$$stderrre"; \
+	nreg=0; nerr=0; \
+	while IFS= read -r line || [ -n "$$line" ]; do \
+		line=$$(printf '%s' "$$line" | sed 's/^[[:space:]]*//'); \
+		case "$$line" in ''|\#*) continue ;; esac; \
+		key=$${line%%:*}; \
+		key_up=$$(printf '%s' "$$key" | sed 's/[[:space:]]//g' | tr 'a-z' 'A-Z'); \
+		case "$$key_up" in \
+			STDERR|STDERR_LITERAL|STDERR_CONTAINS|STDERR_REGEX|STDERR_RE) \
+				want=$${line#*:}; \
+				want=$$(printf '%s' "$$want" | sed 's/^[[:space:]]*//; s/[[:space:]]*$$//'); \
+				[ -n "$$want" ] || continue; \
+				case "$$key_up" in \
+					STDERR_REGEX|STDERR_RE) printf '%s\n' "$$want" >> "$$stderrre" ;; \
+					*) printf '%s\n' "$$want" >> "$$stderrlit" ;; \
+				esac; \
+				nerr=$$((nerr+1)); continue ;; \
+			QEMU) \
+				want=$$(printf '%s' "$$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$$//'); \
+				printf '%s\n' "$$want" >> "$$stderrlit"; \
+				nerr=$$((nerr+1)); continue ;; \
+		esac; \
+		case "$$line" in \
+			*:*|*=*) printf '%s\n' "$$line" >> "$$regexp"; nreg=$$((nreg+1)) ;; \
+			*) echo "       note: ignoring unrecognised .exp line: $$line" ;; \
+		esac; \
+	done < "$$exp"; \
+	if [ "$$nreg" -eq 0 ] && [ "$$nerr" -eq 0 ]; then \
+		echo "FAIL: $$tir (no expectations in $$exp; need <REG>:<value> or STDERR:<text>)"; \
+		exit 0; \
+	fi; \
+	echo "    .exp: $$nreg register expectation(s), $$nerr stderr expectation(s)"; \
 	rm -rf "$$scratch"; mkdir -p "$$scratch"; \
 	if ! cp -f "$$tir" "$$scratch/" 2> "$(HELPER_OUT)/$$name.cp.err"; then \
 		echo "FAIL: $$tir (could not stage .tir into scratch)"; \
@@ -1689,56 +1785,106 @@ $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
 		exit 0; \
 	fi; \
 	if [ "$$qrc" -ne 0 ]; then \
-		echo "       note: qemu-x86_64 exited $$qrc (guest status); checking aot.log instead"; \
+		echo "       note: qemu-x86_64 exited $$qrc (guest status); judging by $$exp, not by process status"; \
 	fi; \
-	if [ ! -s "$$log" ]; then \
-		echo "FAIL: $$tir (no aot.log produced; qemu exited $$qrc)"; \
-		tail -n 20 "$(HELPER_OUT)/$$name.qemu.err"; \
-		exit 0; \
-	fi; \
-	cp -f "$$log" "$(HELPER_OUT)/$$name.aot.log"; \
-	dumpline=$$(grep -E 'FUNC=' "$$log" | tail -n 1); \
-	if [ -z "$$dumpline" ]; then \
-		echo "FAIL: $$tir (no register dump line in aot.log; qemu exited $$qrc)"; \
-		echo "       tail of aot.log:"; tail -n 5 "$$log"; \
-		tail -n 20 "$(HELPER_OUT)/$$name.qemu.err"; \
-		exit 0; \
-	fi; \
-	last="$$dumpline"; \
-	: > "$$expnorm"; : > "$$actnorm"; \
-	while IFS= read -r line || [ -n "$$line" ]; do \
-		case "$$line" in ''|\#*) continue ;; esac; \
-		case "$$line" in \
-			*:*) key=$${line%%:*}; val=$${line#*:} ;; \
-			*=*) key=$${line%%=*}; val=$${line#*=} ;; \
-			*) continue ;; \
-		esac; \
-		key=$$(printf '%s' "$$key" | sed 's/[[:space:]]//g'); \
-		val=$$(printf '%s' "$$val" | sed 's/[[:space:]]//g' | sed 's/^[$$]//'); \
-		case "$$val" in 0[xX]*) val=$${val#??} ;; esac; \
-		case "$$val" in *-*) lo=$${val%%-*}; hi=$${val#*-}; val="$$hi$$lo" ;; esac; \
-		val=$$(printf '%s' "$$val" | tr 'A-Z' 'a-z' | sed 's/^0*//'); \
-		[ -n "$$val" ] || val=0; \
-		av=""; \
-		for tok in $$last; do \
-			case "$$tok" in "$$key"=*) av=$${tok#*=}; break ;; esac; \
-		done; \
-		if [ -n "$$av" ]; then \
-			case "$$av" in *-*) lo=$${av%%-*}; hi=$${av#*-}; av="$$hi$$lo" ;; esac; \
-			av=$$(printf '%s' "$$av" | tr 'A-Z' 'a-z' | sed 's/^0*//'); \
-			[ -n "$$av" ] || av=0; \
+	cat "$(HELPER_OUT)/$$name.qemu.err" "$(HELPER_OUT)/$$name.qemu.out" > "$$qemu_all" 2>/dev/null || :; \
+	err_fail=0; err_reason="stderr expectation not found"; \
+	if [ "$$nerr" -gt 0 ]; then \
+		: > "$$stdexp"; : > "$$sdact"; \
+		while IFS= read -r want || [ -n "$$want" ]; do \
+			[ -n "$$want" ] || continue; \
+			printf 'literal: %s\n' "$$want" >> "$$stdexp"; \
+			if grep -F -q -- "$$want" "$$qemu_all"; then \
+				printf 'literal: %s\n' "$$want" >> "$$sdact"; \
+			else \
+				printf 'literal: <MISSING>  %s\n' "$$want" >> "$$sdact"; \
+			fi; \
+		done < "$$stderrlit"; \
+		while IFS= read -r want || [ -n "$$want" ]; do \
+			[ -n "$$want" ] || continue; \
+			printf 'regex:   %s\n' "$$want" >> "$$stdexp"; \
+			if grep -E -q -- "$$want" "$$qemu_all"; then \
+				printf 'regex:   %s\n' "$$want" >> "$$sdact"; \
+			else \
+				printf 'regex:   <MISSING>  %s\n' "$$want" >> "$$sdact"; \
+			fi; \
+		done < "$$stderrre"; \
+		if diff -u "$$stdexp" "$$sdact" > "$$stddiff"; then \
+			echo "       stderr: $$nerr expectation(s) matched"; \
 		else \
-			av="<MISSING>"; \
+			err_fail=1; \
+			echo "       stderr expectation mismatch (expected vs observed):"; \
+			cat "$$stddiff"; \
+			echo "       --- qemu stderr (tail):"; \
+			tail -n 20 "$(HELPER_OUT)/$$name.qemu.err"; \
+			echo "       --- qemu stdout (tail):"; \
+			tail -n 20 "$(HELPER_OUT)/$$name.qemu.out"; \
 		fi; \
-		printf '%s=%s\n' "$$key" "$$val" >> "$$expnorm"; \
-		printf '%s=%s\n' "$$key" "$$av" >> "$$actnorm"; \
-	done < "$$exp"; \
-	if diff -u "$$expnorm" "$$actnorm" > "$$diffout"; then \
+	fi; \
+	reg_fail=0; reg_reason="register mismatch"; \
+	if [ "$$nreg" -gt 0 ]; then \
+		if [ ! -s "$$log" ]; then \
+			reg_fail=1; reg_reason="no aot.log"; \
+			echo "       register expectations present but no aot.log produced (qemu exited $$qrc)"; \
+			tail -n 20 "$(HELPER_OUT)/$$name.qemu.err"; \
+		else \
+			cp -f "$$log" "$(HELPER_OUT)/$$name.aot.log"; \
+			dumpline=$$(grep -E 'FUNC=' "$$log" | tail -n 1); \
+			if [ -z "$$dumpline" ]; then \
+				reg_fail=1; reg_reason="no register dump"; \
+				echo "       register expectations present but no FUNC= dump line in aot.log (qemu exited $$qrc)"; \
+				echo "       tail of aot.log:"; tail -n 5 "$$log"; \
+				tail -n 20 "$(HELPER_OUT)/$$name.qemu.err"; \
+			else \
+				last="$$dumpline"; \
+				: > "$$expnorm"; : > "$$actnorm"; \
+				while IFS= read -r line || [ -n "$$line" ]; do \
+					case "$$line" in \
+						*:*) key=$${line%%:*}; val=$${line#*:} ;; \
+						*=*) key=$${line%%=*}; val=$${line#*=} ;; \
+						*) continue ;; \
+					esac; \
+					key=$$(printf '%s' "$$key" | sed 's/[[:space:]]//g'); \
+					val=$$(printf '%s' "$$val" | sed 's/[[:space:]]//g' | sed 's/^[$$]//'); \
+					case "$$val" in 0[xX]*) val=$${val#??} ;; esac; \
+					case "$$val" in *-*) lo=$${val%%-*}; hi=$${val#*-}; val="$$hi$$lo" ;; esac; \
+					val=$$(printf '%s' "$$val" | tr 'A-Z' 'a-z' | sed 's/^0*//'); \
+					[ -n "$$val" ] || val=0; \
+					av=""; \
+					for tok in $$last; do \
+						case "$$tok" in "$$key"=*) av=$${tok#*=}; break ;; esac; \
+					done; \
+					if [ -n "$$av" ]; then \
+						case "$$av" in *-*) lo=$${av%%-*}; hi=$${av#*-}; av="$$hi$$lo" ;; esac; \
+						av=$$(printf '%s' "$$av" | tr 'A-Z' 'a-z' | sed 's/^0*//'); \
+						[ -n "$$av" ] || av=0; \
+					else \
+						av="<MISSING>"; \
+					fi; \
+					printf '%s=%s\n' "$$key" "$$val" >> "$$expnorm"; \
+					printf '%s=%s\n' "$$key" "$$av" >> "$$actnorm"; \
+				done < "$$regexp"; \
+				if diff -u "$$expnorm" "$$actnorm" > "$$diffout"; then \
+					echo "       registers: $$nreg expectation(s) matched"; \
+				else \
+					reg_fail=1; reg_reason="register values differ"; \
+					echo "       register mismatch (expected vs observed):"; \
+					cat "$$diffout"; \
+				fi; \
+			fi; \
+		fi; \
+	else \
+		if [ -s "$$log" ]; then cp -f "$$log" "$(HELPER_OUT)/$$name.aot.log"; fi; \
+		echo "       note: no register expectations; aot.log / FUNC= dump not required"; \
+	fi; \
+	failmsg=""; \
+	if [ "$$err_fail" -ne 0 ]; then failmsg="$$err_reason"; fi; \
+	if [ "$$reg_fail" -ne 0 ]; then failmsg="$${failmsg:+$$failmsg, }$$reg_reason"; fi; \
+	if [ "$$err_fail" -eq 0 ] && [ "$$reg_fail" -eq 0 ]; then \
 		case_status=PASS; \
 		echo "PASS: $$tir"; \
 	else \
-		echo "FAIL: $$tir (register mismatch vs $$exp)"; \
-		cat "$$diffout"; \
+		echo "FAIL: $$tir ($$failmsg)"; \
 	fi; \
 	exit 0
 endif
@@ -1779,8 +1925,17 @@ test-helper: $(TCG_MAPPER)
 		jarg=""; jobs_disp="outer jobserver"; \
 	fi; \
 	goals="$(strip $(HELPER_CASE_GOALS))"; \
+	stderr_cases=0; \
+	for f in $(HELPER_CASES); do \
+		e=$${f%.tir}.exp; \
+		[ -f "$$e" ] || continue; \
+		if grep -Eiq '^[[:space:]]*(stderr(_[a-z]+)?:|qemu:)' "$$e"; then \
+			stderr_cases=$$((stderr_cases+1)); \
+		fi; \
+	done; \
 	echo "==================================================================="; \
 	echo "tests/helper: $(words $(HELPER_CASES)) case(s), TEST_ARCH=$(TEST_ARCH)"; \
+	echo "stderr-scenario cases : $$stderr_cases (STDERR:/qemu: in .exp)"; \
 	echo "elf_add_maps          : $(HELPER_ELF_ADD_MAPS)"; \
 	echo "aot image             : $(HELPER_AOT_PRE) -> $(HELPER_AOT_IMAGE)"; \
 	echo "qemu                  : $(HELPER_QEMU)"; \
