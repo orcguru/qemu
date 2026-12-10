@@ -1365,7 +1365,7 @@ test-asm-update: $(TCG_MAPPER)
 #     rm -rf tests/helper/out/scratch/<name>
 #     mkdir  tests/helper/out/scratch/<name>
 #     cp     tests/helper/<name>.tir tests/helper/out/scratch/<name>/
-#     ./tcg_mapper [<extra flags>] tests/helper/out/scratch/<name>/<name>.tir
+#     ./tcg_mapper [--stress-exception=on] tests/helper/out/scratch/<name>/<name>.tir
 #     ./scripts/native_link_obj.pl tests/helper/out/scratch/<name>
 #     cp     tests/helper/example tests/helper/out/scratch/<name>
 #     ./tools/elf_add_maps tests/helper/out/scratch/<name>/example.aot.pre \
@@ -1386,15 +1386,11 @@ test-asm-update: $(TCG_MAPPER)
 # NOTES:
 #   * tcg_mapper is invoked WITHOUT -d here (unlike suites 2 and 3); the
 #     $(MAPPER_FLAGS) variable is deliberately NOT used by this suite.
-#   * Cases matching HELPER_ENV_REG_GLOB get --qemu-aot-env-reg=aot on their
-#     tcg_mapper command.  The default pattern set covers the helper families
-#     that need the AOT env register:
-#         helper_atomic_*       helper_maskmov_xmm
-#         helper_vpgather*      helper_vpmaskmov*
-#     All other cases run with no extra flags.
+#   * tcg_mapper is invoked with NO per-case flags: the env-reg pattern set and
+#     the per-case override machinery were removed as no longer needed.
 #   * STRESS_EXCEPTION=1 (or =on/yes/true) appends --stress-exception=on to
-#     EVERY case's tcg_mapper command, on top of any env-reg / per-case flags.
-#     It is off by default.  See the variable block below for the exact rule.
+#     EVERY case's tcg_mapper command.  It is the only optional mapper flag in
+#     this suite and is off by default.  See the variable block below.
 #   * Cases run IN PARALLEL.  `test-helper` fans them out through a recursive
 #     `make -j$(HELPER_JOBS)`, with one phony goal per .tir.  HELPER_JOBS
 #     defaults to min(nproc, 8) because each case launches a full qemu-user
@@ -1495,8 +1491,6 @@ test-asm-update: $(TCG_MAPPER)
 #   make test-helper HELPER_QEMU=/path/to/qemu-x86_64
 #   make test-helper HELPER_ELF_ADD_MAPS=/path/to/elf_add_maps
 #   make test-helper HELPER_QEMU_STRICT=1  # fail on non-zero qemu exit code
-#   make test-helper HELPER_ENV_REG_MAPPER_FLAGS=    # disable the flag
-#   make test-helper HELPER_ENV_REG_GLOB='helper_maskmov*'  # narrow the set
 #   make test-helper ONLY=helper_vpgather            # just one family
 #   make test-helper HELPER_JOBS=4                  # cap concurrency
 #   make test-helper HELPER_JOBS=1                  # serial (debugging)
@@ -1506,10 +1500,9 @@ test-asm-update: $(TCG_MAPPER)
 #                                                 # and coverage too
 #   make test-helper ONLY=helper_div_by_zero       # a STDERR:-only scenario
 #
-# The extra mapper flags are computed INSIDE the test-helper recipe, so they
-# also apply when the suite is run through `make test-san` (sanitized mapper)
-# or `make coverage` / `make cov-run` (coverage mapper) - no extra targets to
-# keep in sync.
+# STRESS_EXCEPTION is an ordinary make variable, so it also applies when the
+# suite is run through `make test-san` (sanitized mapper) or `make coverage` /
+# `make cov-run` (coverage mapper) - no extra targets to keep in sync.
 #
 # Artifacts (kept for inspection, cleaned by `make clean`):
 #   tests/helper/out/scratch/<name>/               <- that case's working dir
@@ -1549,45 +1542,17 @@ HELPER_AOT_IMAGE     ?= example.aot
 # debugging a QEMU build that crashes before writing the dump).
 HELPER_QEMU_STRICT ?= 0
 
-# --- per-case tcg_mapper flags ------------------------------------------------
-# These helper families need to know which register holds the AOT runtime
-# environment; without it tcg_mapper emits code for the wrong env register.
-# Every case whose basename matches HELPER_ENV_REG_GLOB therefore gets
-# HELPER_ENV_REG_MAPPER_FLAGS appended to its tcg_mapper command.
-#
-# Default pattern set (POSIX shell `case` alternatives, separated by '|'):
-#   helper_atomic_*     - all atomic helpers
-#   helper_maskmov_xmm  - the maskmov xmm helper (exact name)
-#   helper_vpgather*    - gather helpers,  e.g. helper_vpgatherdd_xmm
-#   helper_vpmaskmov*   - masked moves,   e.g. helper_vpmaskmovd_st_ymm
-#
-# Overrides (all usable from the make command line):
-#   HELPER_ENV_REG_MAPPER_FLAGS=                 disable for matching cases
-#   HELPER_ENV_REG_GLOB='helper_maskmov*'        replace the whole pattern set
-#   HELPER_MAPPER_EXTRA_ALL='--some-flag'        add flags to EVERY case
-#   HELPER_MAPPER_EXTRA_CASES='helper_vpgatherdd_xmm' +
-#   HELPER_MAPPER_EXTRA_helper_vpgatherdd_xmm=''  per-case REPLACE, e.g. clear
-#                                                 the flag for one exception
-#
-# Backward compatibility: HELPER_ATOMIC_GLOB / HELPER_ATOMIC_MAPPER_FLAGS were
-# the names used before the maskmov / vpgather / vpmaskmov families were added.
-# If the caller sets either one explicitly, it still takes effect (see below).
-#
-# The per-case variables REPLACE (not append to) the computed value, mirroring
-# suite 3's LLC_EXTRA_<case> mechanism.  They are only emitted for the names
-# explicitly listed in HELPER_MAPPER_EXTRA_CASES, so the generated shell stays
-# small.  NOTE: this suite never uses $(MAPPER_FLAGS) (-d); that belongs to
-# suites 2 and 3.
-HELPER_ENV_REG_GLOB         ?= helper_atomic_*|helper_maskmov_xmm|helper_vpgather*|helper_vpmaskmov*
-HELPER_ENV_REG_MAPPER_FLAGS ?= --qemu-aot-env-reg=aot
-HELPER_MAPPER_EXTRA_ALL     ?=
-HELPER_MAPPER_EXTRA_CASES   ?=
+# --- tcg_mapper invocation ----------------------------------------------------
+# This suite invokes tcg_mapper with NO per-case flags.  The env-register
+# pattern set, the per-case override machinery and their old aliases were
+# removed as no longer needed.  The only optional mapper flag is the global
+# STRESS_EXCEPTION switch below.  NOTE: this suite never uses $(MAPPER_FLAGS)
+# (-d); that belongs to suites 2 and 3.
 
 # --- global --stress-exception switch -----------------------------------------
 # When enabled, EVERY case in this suite gets --stress-exception=on on its
-# tcg_mapper command line, regardless of env-reg matching or per-case overrides.
-# OFF by default, so the generated command is byte-for-byte unchanged unless
-# you ask for it.
+# tcg_mapper command line.  OFF by default, so the generated command is
+# byte-for-byte unchanged unless you ask for it.
 #
 #   make test-helper STRESS_EXCEPTION=1      # recommended
 #   make test-helper STRESS_EXCEPTION=on     # also accepted (yes/true too)
@@ -1602,43 +1567,6 @@ HELPER_MAPPER_EXTRA_CASES   ?=
 STRESS_EXCEPTION       ?= 0
 STRESS_EXCEPTION_OFF   := 0 off no false OFF NO FALSE Off No False
 STRESS_EXCEPTION_FLAG  := $(if $(filter-out $(STRESS_EXCEPTION_OFF),$(strip $(STRESS_EXCEPTION))),--stress-exception=on,)
-
-# Honor the old variable names if the caller actually set them.  $(origin ...)
-# is "undefined" when a variable was never assigned, so the ?= defaults above
-# do not trigger this.  A plain := is enough: if the new name was ALSO given on
-# the command line, command-line precedence keeps the new value.
-ifneq ($(filter-out undefined,$(origin HELPER_ATOMIC_GLOB)),)
-HELPER_ENV_REG_GLOB := $(HELPER_ATOMIC_GLOB)
-endif
-ifneq ($(filter-out undefined,$(origin HELPER_ATOMIC_MAPPER_FLAGS)),)
-HELPER_ENV_REG_MAPPER_FLAGS := $(HELPER_ATOMIC_MAPPER_FLAGS)
-endif
-
-# An empty pattern would expand to an invalid shell `case` line.  Fold it into
-# a name that cannot match any case instead.  (`override` is needed because a
-# command-line assignment such as HELPER_ENV_REG_GLOB= wins over an ordinary
-# makefile assignment.)
-ifeq ($(strip $(HELPER_ENV_REG_GLOB)),)
-override HELPER_ENV_REG_GLOB := __helper_env_reg_glob_disabled__
-endif
-
-# Shell snippet expanded inside the test-helper loop, where $$name is already
-# set to the case basename.  Same shape as $(ASM_LLC_EXTRA_SH) in suite 3:
-# the calling recipe line supplies the trailing backslash continuation.
-define HELPER_MAPPER_EXTRA_SH
-extra_mapper="$(HELPER_MAPPER_EXTRA_ALL)"; \
-case "$$name" in \
-	$(HELPER_ENV_REG_GLOB)) \
-		if [ -n "$(HELPER_ENV_REG_MAPPER_FLAGS)" ]; then \
-			if [ -n "$$extra_mapper" ]; then \
-				extra_mapper="$$extra_mapper $(HELPER_ENV_REG_MAPPER_FLAGS)"; \
-			else \
-				extra_mapper="$(HELPER_ENV_REG_MAPPER_FLAGS)"; \
-			fi; \
-		fi ;; \
-esac; \
-$(foreach n,$(HELPER_MAPPER_EXTRA_CASES),if [ "$$name" = "$(n)" ]; then extra_mapper="$(HELPER_MAPPER_EXTRA_$(n))"; fi; )
-endef
 
 # Optional subset filter: make test-helper ONLY=punpckhbw
 ifeq ($(ONLY),)
@@ -1733,14 +1661,7 @@ $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
 		echo "FAIL: $$tir (could not stage .tir into scratch)"; \
 		exit 0; \
 	fi; \
-	$(HELPER_MAPPER_EXTRA_SH) \
-	if [ -n "$(STRESS_EXCEPTION_FLAG)" ]; then \
-		if [ -n "$$extra_mapper" ]; then \
-			extra_mapper="$$extra_mapper $(STRESS_EXCEPTION_FLAG)"; \
-		else \
-			extra_mapper="$(STRESS_EXCEPTION_FLAG)"; \
-		fi; \
-	fi; \
+	extra_mapper="$(STRESS_EXCEPTION_FLAG)"; \
 	if [ -n "$$extra_mapper" ]; then \
 		echo "    tcg_mapper extra flags: $$extra_mapper"; \
 	fi; \
@@ -1939,8 +1860,6 @@ test-helper: $(TCG_MAPPER)
 	echo "elf_add_maps          : $(HELPER_ELF_ADD_MAPS)"; \
 	echo "aot image             : $(HELPER_AOT_PRE) -> $(HELPER_AOT_IMAGE)"; \
 	echo "qemu                  : $(HELPER_QEMU)"; \
-	echo "env-reg cases         : $(HELPER_ENV_REG_GLOB)"; \
-	echo "env-reg mapper flag   : $(HELPER_ENV_REG_MAPPER_FLAGS)"; \
 	echo "stress exception     : $(if $(STRESS_EXCEPTION_FLAG),$(STRESS_EXCEPTION_FLAG),off)"; \
 	echo "parallel jobs         : $$jobs_disp (HELPER_JOBS=1 to serialise)"; \
 	echo "==================================================================="; \

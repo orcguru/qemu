@@ -1,0 +1,45 @@
+XMM0:$0x360
+XMM1:$0x3a0
+XMM2:$0x3e0
+XMM3:$0x420
+XMM4:$0x460
+XMM5:$0x4a0
+XMM6:$0x4e0
+XMM7:$0x520
+XMM8:$0x560
+XMM9:$0x5a0
+XMM10:$0x5e0
+XMM11:$0x620
+XMM12:$0x660
+XMM13:$0x6a0
+XMM14:$0x6e0
+XMM15:$0x720
+XMM_t0:$0xb60
+
+EXTERNAL:$0x7b0:
+mov_i64 loc2,$0x0
+st_i64 loc2,env,$0x308
+st_i64 loc2,env,$0x310
+st_i64 loc2,env,$0x318
+mov_i64 loc3,$0x37f000000000000
+st_i64 loc3,env,$0x260
+mov_i64 loc4,$0x0
+st_i64 loc4,env,$0x268
+mov_i64 loc5,$0x8000000000000000
+st_i64 loc5,env,$0x270
+mov_i64 loc6,$0xbfff
+st_i64 loc6,env,$0x278
+jmp_direct $0x7b2
+
+EXTERNAL:$0x7b2:
+call f2xm1,$0x0,$0,env
+mov_i64 loc30,$0x0
+st_i64 loc30,env,$0x27a
+ld_i64 loc20,env,$0x270
+mov_i64 rax,loc20
+ld_i64 loc21,env,$0x278
+mov_i64 rbx,loc21
+call dump_registers,$0x0,$0,env,$0x0
+mov_i64 rdi,$0x7f
+mov_i64 rax,$0xe7
+call syscall,$0x0,$0,env,$0x2

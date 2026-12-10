@@ -885,7 +885,7 @@ LLVMValueRef get_or_add_helper_with_qemuaot_cc(HelperType h, const UnifiedInstr 
         // -fno-math-errno to use intrinsic for sqrtf/sqrt
         const char *clang_cmd_head = (g_target_arch == TARGET_ARCH_RISCV64)
             ? "clang -ftls-model=initial-exec -fno-math-errno -Wno-incompatible-function-pointer-types -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -c --target=riscv64-unknown-linux-gnu -march=rv64imafdv -fPIC -O2 -emit-llvm"
-            : "clang -fno-math-errno -mno-outline-atomics -Wno-incompatible-function-pointer-types -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -c --target=aarch64-unknown-linux-gnu -mcpu=apple-m2 -fPIC -O2 -emit-llvm";
+            : "clang -ftls-model=initial-exec -fno-math-errno -mno-outline-atomics -Wno-incompatible-function-pointer-types -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -c --target=aarch64-unknown-linux-gnu -mcpu=apple-m2 -fPIC -O2 -emit-llvm";
         int cmd_sz = strlen(clang_cmd_head) + strlen(stress_exception_clang_flags()) + strlen(XMM_PARAM_DECLARE_COMMON) + strlen(XMM_PARAM_LIST) + 8 * 12 /* -DVEC/XY */ + strlen(g_output_path) + strlen(g_template_path) + strlen(dump_helper_buf) * 2 + strlen(dump_macro_buf) + 256 /*misc*/;
         char *clang_cmd = (char *)malloc(cmd_sz);
         /* stress_exception_clang_flags() expands to "" by default (option disabled). */
