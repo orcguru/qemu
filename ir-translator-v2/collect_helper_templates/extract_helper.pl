@@ -57,6 +57,24 @@ close IN;
 
 my $arch_info = `uname -m`;
 chomp($arch_info);
+# Optional override so the generated template can be inspected on a host that
+# is not the target arch, e.g. EXTRACT_HELPER_ARCH=aarch64 ./extract_helper.pl ...
+$arch_info = $ENV{'EXTRACT_HELPER_ARCH'}
+    if defined $ENV{'EXTRACT_HELPER_ARCH'} and $ENV{'EXTRACT_HELPER_ARCH'} ne "";
+
+# __builtin_extract_return_addr(__builtin_return_address(0)) is used by the
+# atomic helpers to obtain the return address that is handed down to
+# cpu_atomic_*_mmu().  On aarch64/riscv64 the link register (x30 / ra) has to
+# be materialised with a branch to a local label before the helper reads it;
+# otherwise the builtin observes the caller's return address.  This snippet is
+# emitted as the first statement of HELPER_NAME only when the helper reaches
+# one of those builtins (see func_reads_return_address() below).
+my $retaddr_asm = "";
+if ($arch_info =~ /^(aarch64|arm64)$/) {
+  $retaddr_asm = "asm volatile(\n        \"bl 1f\\n\"\n        \"1:\\n\");\n";
+} elsif ($arch_info =~ /^riscv64/) {
+  $retaddr_asm = "asm volatile(\n        \"jal ra, 1f\\n\"\n        \"1:\\n\");\n";
+}
 my %VecCodeToCType = (
   "VecQ" => "v2ulong",
   "VecL" => "v4uint",
@@ -1170,6 +1188,32 @@ my @blank_chunks = ();              # verbatim strings | typedef records
 }
 # ===== end peephole precompute =====
 
+# ---------------------------------------------------------------------------
+# Return-address builtin detection.
+#
+# A template helper may use __builtin_extract_return_addr(
+# __builtin_return_address(0)) either directly (in its own body, e.g. when
+# building the "retaddr" argument of cpu_atomic_*_mmu) or indirectly through
+# one of the functions replicated into the same generated C file.  Both the
+# antlr call events and the raw function-body text are consulted, because some
+# inputs do not emit separate FUNCTION_CALL events for nested builtin calls.
+# ---------------------------------------------------------------------------
+sub func_reads_return_address
+{
+  my ($fname) = @_;
+  return 0 if not exists $funcs{$fname};
+  foreach my $e (keys %{$funcs{$fname}->{'CALLS'}}) {
+    my $t = $funcs{$fname}->{'CALLS'}->{$e}->{'CALL_TARGET'};
+    return 1 if $t eq "__builtin_extract_return_addr"
+             or $t eq "__builtin_return_address";
+  }
+  my $body = $funcs{$fname}->{'FUNC_FULL'};
+  return 1 if defined $body
+          and ($body =~ /__builtin_extract_return_addr\s*\(/
+            or $body =~ /__builtin_return_address\s*\(/);
+  return 0;
+}
+
 foreach my $f (keys %funcs) {
   if (not exists $template_helpers{$f}) {
     next;
@@ -1513,6 +1557,21 @@ EOF
     }
   }
   my @sorted_funcs = sort {$a <=> $b} keys %order_to_func;
+
+  # "Directly or indirectly" == any function replicated into this helper's
+  # generated C file reads the return address through the GCC builtins.  Only
+  # then (and only on aarch64/riscv64, where $retaddr_asm is non-empty) does
+  # HELPER_NAME get the link-register initialisation prolog.
+  my $helper_retaddr_asm = "";
+  if ($retaddr_asm ne "") {
+    foreach my $emitted_func (values %order_to_func) {
+      if (&func_reads_return_address($emitted_func)) {
+        $helper_retaddr_asm = $retaddr_asm;
+        last;
+      }
+    }
+  }
+
   my @collected_funcs = ();
   my $func_declarations = "";
   foreach my $s (@sorted_funcs) {
@@ -1525,7 +1584,7 @@ EOF
       print "PLEASE MANUALLY INSPECT AND CHECK $func_name\n";
       $new_func = "static inline void __attribute__((qemuaot)) __attribute__((always_inline)) $func_name(void *unused)\n{}\n\n";
     } else {
-      $new_func = &gen_replicated_func($func_name, \%defined_func, $f, \%foreign_calls, \%order_to_func);
+      $new_func = &gen_replicated_func($func_name, \%defined_func, $f, \%foreign_calls, \%order_to_func, $helper_retaddr_asm);
     }
     die "" if (not exists $funcs{$func_name}->{'HEAD'});
     if ((not $funcs{$func_name}->{'HEAD'} =~ /HELPER_NAME/) and (not exists $manual_inspect_cleanup_target{$func_name})) {
@@ -1955,8 +2014,24 @@ sub get_scalar_arg_idx
 
 sub gen_replicated_func
 {
-  my ($target_func, $func_replicate_info, $exception_exit, $fc, $order_to_func) = @_;
+  my ($target_func, $func_replicate_info, $exception_exit, $fc, $order_to_func,
+      $retaddr_asm_snippet) = @_;
   my $new_func = "";
+
+  # Put the arch-specific link-register initialisation at the very beginning
+  # of HELPER_NAME: immediately after its opening brace, before the context
+  # backups and the HELPER_COUNTERS block.  Restrict it to the root helper so
+  # the replicated (_<path>) variants keep their original bodies.
+  my $prepend_retaddr_asm = sub {
+    my ($body, $is_root_helper) = @_;
+    return $body if not defined $retaddr_asm_snippet
+                 or $retaddr_asm_snippet eq ""
+                 or not $is_root_helper;
+    return $body if not $body =~ /\A\{\n/;
+    $body =~ s/\A\{\n/\{\n$retaddr_asm_snippet/;
+    return $body;
+  };
+
   if ($funcs{$target_func}->{'DO_EXPAND'} == 0) {
     die "" if not exists $func_replicate_info->{$target_func};
     die "" if keys %{$func_replicate_info->{$target_func}} == 0;
@@ -1983,6 +2058,10 @@ sub gen_replicated_func
     if ($target_func eq $exception_exit) {
       $new_func_body = &add_context_backup($new_func_body, $target_func, $order_to_func);
     }
+    $new_func_body = $prepend_retaddr_asm->(
+        $new_func_body,
+        ($target_func eq $exception_exit
+         and $funcs{$target_func}->{'HELPER_INTERFACE'}));
     $current_func = $current_func.$new_func_body."\n";
     if ($funcs{$target_func}->{'HELPER_INTERFACE'}) {
       foreach my $vec_idx (0..$#{$funcs{$target_func}->{'VECTOR_ARGS'}}) {
@@ -2064,6 +2143,10 @@ sub gen_replicated_func
       if ($target_func eq $exception_exit) {
         $new_func_body = &add_context_backup($new_func_body, $order_to_func);
       }
+      $new_func_body = $prepend_retaddr_asm->(
+          $new_func_body,
+          ($pi eq "ROOT" and $target_func eq $exception_exit
+           and $funcs{$target_func}->{'HELPER_INTERFACE'}));
       $current_func = $current_func.$new_func_body."\n";
       $new_func = $new_func.$current_func;
       # Un-define arguments
