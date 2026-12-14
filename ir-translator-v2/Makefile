@@ -155,7 +155,7 @@ tcg_printer: $(PRINTER_OBJS)
 parser.tab.o: parser.tab.c lexer.yy.h
 lexer.yy.o: lexer.yy.c lexer.yy.h
 
-%.o: %.c | $(QEMU_CPU_SIZE_HDR)
+%.o: %.c | $(QEMU_CPU_SIZE_HDR) qemu-cpu-sizes-distance
 	gcc $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
 lexer.yy.c lexer.yy.h: lexer.l
@@ -174,6 +174,67 @@ parser.tab.h: parser.tab.c
 
 helper_lookup.c: helpers.gperf
 	gperf -t -L ANSI-C -N lookup_helper $^ > helper_lookup.c
+
+# ----------------------------------------------------------------------------
+# DISTANCE_FROM_<MEMBER>_TO_ENV  (integer literals, emitted by
+# gen_qemu_sizes.py)
+#
+# For EVERY member of the QEMUAOT_AUX auxiliary struct at
+# CPUState.neg.qemuaot_aux, gen_qemu_sizes.py collects the byte distance from
+# that member to the start of CPUArchState (env), alongside the other
+# constants, using its existing mechanism (a tentative definition whose ELF
+# symbol size equals the value - no execution, so cross builds still work):
+#
+#   sizeof(CPUState) - offsetof(CPUState, neg.qemuaot_aux.<member>)
+#
+# Each is written into qemu_cpu_sizes.h as an INTEGER LITERAL:
+#   #define DISTANCE_FROM_COUNTERS_HELPER_DEFAULT_TO_ENV  <number>
+#   ...
+#   #define DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV     <number>
+#   #define DISTANCE_FROM_SSP_TO_ENV                     <number>  (legacy alias)
+# because the code that actually includes this header is built against a
+# DIFFERENT set of QEMU headers, where CPUState may be undeclared or laid out
+# differently.  A sizeof()/offsetof() expression would be wrong or would not
+# compile there; a literal also works in #if.
+#
+# Like every other constant in the header, they are computed for THIS native
+# machine from the QEMU build's own compile flags, which is why the header is
+# kept locally until `make clean`.  Refresh with:
+#   make qemu-cpu-sizes QEMU_CPU_SIZE_BUILD=/path/to/qemu-build
+# (gen_qemu_sizes.py accepts --aux-path=... / --aux-member=... /
+#  --no-aux-distance / --ssp-distance-field=... / --no-ssp-distance if a QEMU
+#  tree names the struct or its members differently; see GEN_SIZES_FLAGS.)
+#
+# The separate compile-and-run probe that used to live here was removed: it
+# could not reproduce the recorded compile command's cwd / -I paths and failed
+# with "qemu/osdep.h file not found".  Reusing the generator's own
+# compile_probe() (which swaps only the input and -o paths of an exact entry
+# from compile_commands.json) fixes that for good.
+#
+# Migration via `qemu-cpu-sizes-distance`: headers produced by an older
+# generator / Makefile are up to date from make's point of view, so their
+# recipe never runs.  This phony order-only prerequisite of every compile rule
+# runs on each make invocation, and prints a one-time hint when an existing
+# header lacks the literal macro.  It never needs QEMU_CPU_SIZE_BUILD, never
+# touches the header itself, and is a NO-OP (no mtime change, no rebuild from
+# the .d files) once the macro is present.  Order-only is what makes this safe:
+# a phony prerequisite forces ORDER but never marks .o / binaries out of date.
+#
+# `make templates` copies qemu_cpu_sizes.h into helper_templates/, so the
+# literal travels with the header automatically.
+# ----------------------------------------------------------------------------
+
+# Extra switches for gen_qemu_sizes.py, if a QEMU tree needs them.
+GEN_SIZES_FLAGS ?=
+
+# Migration / consistency hint (phony, see the explanation above).
+qemu-cpu-sizes-distance:
+	@if [ -f "$(QEMU_CPU_SIZE_HDR)" ] && \
+	   ! grep -Eq '^[[:space:]]*#[[:space:]]*define[[:space:]]+DISTANCE_FROM_SSP_TO_ENV[[:space:]]+[0-9]+' \
+	        "$(QEMU_CPU_SIZE_HDR)"; then \
+		echo "NOTE: $(QEMU_CPU_SIZE_HDR) has no numeric DISTANCE_FROM_*_TO_ENV constants."; \
+		echo "      Regenerate once with: make qemu-cpu-sizes QEMU_CPU_SIZE_BUILD=/path/to/qemu-build"; \
+	fi
 
 ifeq ($(wildcard qemu_cpu_sizes.h),)
 # Absent: pull in the sanity check so the failure message is a useful one.
@@ -197,13 +258,13 @@ qemu_cpu_sizes.h:
 	fi; \
 	echo "Generating qemu_cpu_sizes.h from $(QEMU_CPU_SIZE_BUILD) ..."; \
 	ninja -C $(QEMU_CPU_SIZE_BUILD) -t compdb > $(QEMU_CPU_SIZE_BUILD)/compile_commands.json; \
-	python3 gen_qemu_sizes.py --build-dir $(QEMU_CPU_SIZE_BUILD) --target i386 --sse-status --out qemu_cpu_sizes.h; \
+	python3 gen_qemu_sizes.py --build-dir $(QEMU_CPU_SIZE_BUILD) --target i386 --sse-status $(GEN_SIZES_FLAGS) --out qemu_cpu_sizes.h; \
 	echo "Generated qemu_cpu_sizes.h (kept until 'make clean')"
 
 # Force a refresh even though the header already exists.
 qemu-cpu-sizes: check-qemu-cpu-size-build
 	ninja -C $(QEMU_CPU_SIZE_BUILD) -t compdb > $(QEMU_CPU_SIZE_BUILD)/compile_commands.json
-	python3 gen_qemu_sizes.py --build-dir $(QEMU_CPU_SIZE_BUILD) --target i386 --sse-status --out qemu_cpu_sizes.h
+	python3 gen_qemu_sizes.py --build-dir $(QEMU_CPU_SIZE_BUILD) --target i386 --sse-status $(GEN_SIZES_FLAGS) --out qemu_cpu_sizes.h
 	@echo "Refreshed qemu_cpu_sizes.h from $(QEMU_CPU_SIZE_BUILD)"
 
 check-qemu-cpu-size-build:
@@ -657,6 +718,8 @@ clean-local:
 	rm -f tests/expand_tcg_ir/*.err tests/expand_tcg_ir/*.exp.tmp
 	rm -f tests/translate_to_llvm_ir/*.ll.tmp
 	rm -f qemu_cpu_sizes.h
+	# Leftovers from the old separate compile-and-run probe (harmless if absent).
+	rm -f qemu_cpu_sizes.distance* qemu_cpu_sizes.h.distance.tmp
 
 clean-template:
 	rm -f helper_templates/*
@@ -1980,7 +2043,7 @@ endif
 $(SAN_OBJDIR):
 	@mkdir -p "$(SAN_OBJDIR)"
 
-$(SAN_OBJDIR)/%.o: %.c | $(SAN_OBJDIR) $(QEMU_CPU_SIZE_HDR)
+$(SAN_OBJDIR)/%.o: %.c | $(SAN_OBJDIR) $(QEMU_CPU_SIZE_HDR) qemu-cpu-sizes-distance
 	$(SAN_CC) $(SAN_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
 $(SAN_OBJDIR)/parser.tab.o: parser.tab.c lexer.yy.h
@@ -2108,7 +2171,7 @@ GENHTML := $(shell command -v genhtml 2>/dev/null)
 $(COV_DIR):
 	@mkdir -p "$(COV_DIR)"
 
-$(COV_DIR)/%.o: %.c | $(COV_DIR) $(QEMU_CPU_SIZE_HDR)
+$(COV_DIR)/%.o: %.c | $(COV_DIR) $(QEMU_CPU_SIZE_HDR) qemu-cpu-sizes-distance
 	$(CC) $(COV_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
 $(COV_DIR)/parser.tab.o: parser.tab.c lexer.yy.h
@@ -2189,7 +2252,7 @@ coverage-open: coverage-report
 	test-helper $(HELPER_CASE_GOALS) \
 	coverage cov-build cov-run cov-reset coverage-report coverage-open \
 	clean clean-all clean-local clean-qemu-source clean-template \
-	qemu-cpu-sizes check-qemu-cpu-size-build \
+	qemu-cpu-sizes qemu-cpu-sizes-distance check-qemu-cpu-size-build \
 	qemu-preprocess qemu-preprocess-tcg-runtime \
 	qemu-preprocess-cc-helper qemu-preprocess-int-helper \
 	qemu-preprocess-user-exec \

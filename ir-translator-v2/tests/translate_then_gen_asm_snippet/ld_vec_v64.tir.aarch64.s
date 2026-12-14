@@ -7,7 +7,7 @@ Fx0:                                    // @Fx0
 // %bb.0:                               // %entry
 	mov	v28.16b, v20.16b
 	mov	v20.16b, v6.16b
-	str	d6, [x25, #14384]
+	str	d6, [x25, #14336]
 	mov	v20.d[1], v28.d[1]
 	b	Fx55aa
 .Lfunc_end0:

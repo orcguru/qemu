@@ -9,6 +9,7 @@
 #include "operand_static_types.h"
 #include "mapper_util.h"
 #include "i386_cpu.h"
+#include "qemu_cpu_sizes.h"
 
 extern int cfg_xmm_count;
 
@@ -173,10 +174,10 @@ void expand_push_ret_addr(TcgContext *ctx) {
     int tmp3 = get_next_tmp_idx(ctx);
 
     // - LOAD the shadow stack ptr
-    // ld_i64 tmp_N2,env,-8ULL
+    // ld_i64 tmp_N2,env,-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV
     EMIT_INSTR_BEFORE(ctx, &ctx->instr_head, &ctx->instr_tail, u, ld_i64, 0, 0,
         SLOT_OP(SUB_SLOT_TMP, tmp2),
-        ENV_OP(0), IMM_OP(-8ULL));
+        ENV_OP(0), IMM_OP(-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV));
 
     // - ALLOCATE an entry on the shadow stack
     // add_i64 tmp_N2,tmp_N2,-8UL
@@ -216,10 +217,10 @@ void expand_push_ret_addr(TcgContext *ctx) {
         ATTR_STORAGE_OP(ATOM_IFALIGN, ALIGN_8, SRC8B, ZERO));
 
     // - UPDATE the shadow stack ptr
-    // st_i64 tmp_N2,env,-8ULL
+    // st_i64 tmp_N2,env,-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV
     EMIT_INSTR_BEFORE(ctx, &ctx->instr_head, &ctx->instr_tail, u, st_i64, 0, 0,
         SLOT_OP(SUB_SLOT_TMP, tmp2),
-        ENV_OP(0), IMM_OP(-8ULL));
+        ENV_OP(0), IMM_OP(-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV));
 
     instr_list_remove_and_free(&ctx->instr_head, &ctx->instr_tail, u);
 }
@@ -234,10 +235,10 @@ void expand_ret(TcgContext *ctx) {
     int tmp4 = get_next_tmp_idx(ctx);
 
     // - LOAD the shadow stack ptr
-    // ld_i64 tmp_N2,env,-8ULL
+    // ld_i64 tmp_N2,env,-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV
     EMIT_INSTR_BEFORE(ctx, &ctx->instr_head, &ctx->instr_tail, u, ld_i64, 0, 0,
                       SLOT_OP(SUB_SLOT_TMP, tmp2),
-                      ENV_OP(0), IMM_OP(-8ULL));
+                      ENV_OP(0), IMM_OP(-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV));
 
     // - LOAD the address of return
     // qemu_ld_i64 tmp_N3,tmp_N2,attr:ATOM_IFALIGN,ALIGN_8,SRC8B
@@ -256,10 +257,10 @@ void expand_ret(TcgContext *ctx) {
     EMIT_INSTR_BEFORE(ctx, &ctx->instr_head, &ctx->instr_tail, u, add_i64, 0, 0, SLOT_OP(SUB_SLOT_TMP, tmp2), SLOT_OP(SUB_SLOT_TMP, tmp2), IMM_OP(8ULL));
 
     // - UPDATE the shadow stack ptr
-    // st_i64 tmp_N2,env,-8ULL
+    // st_i64 tmp_N2,env,-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV
     EMIT_INSTR_BEFORE(ctx, &ctx->instr_head, &ctx->instr_tail, u, st_i64, 0, 0,
                       SLOT_OP(SUB_SLOT_TMP, tmp2),
-                      ENV_OP(0), IMM_OP(-8ULL));
+                      ENV_OP(0), IMM_OP(-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV));
 
     // - CHECK if lookup is needed
     // brcond_i64 op0,tmp_N4,ne,L0
@@ -438,10 +439,10 @@ void expand_tmp_slot_preservation(TcgContext *ctx) {
             int tmp2 = get_next_tmp_idx(ctx);
             int tmp3 = get_next_tmp_idx(ctx);
             // - LOAD the shadow stack ptr
-            // ld_i64 tmp_N2,env,-8ULL
+            // ld_i64 tmp_N2,env,-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV
             EMIT_INSTR_BEFORE(ctx, &ctx->instr_head, &ctx->instr_tail, c, ld_i64, 0, 0,
                               SLOT_OP(SUB_SLOT_TMP, tmp2),
-                              ENV_OP(0), IMM_OP(-8ULL));
+                              ENV_OP(0), IMM_OP(-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV));
 
             for (int i = 0; i < ctx->next_tmp_idx; ++i) {
                 if (test_bit(buf, i)) {
@@ -499,10 +500,10 @@ void expand_tmp_slot_preservation(TcgContext *ctx) {
             int tmp2 = get_next_tmp_idx(ctx);
             int tmp3 = get_next_tmp_idx(ctx);
             // - LOAD the shadow stack ptr
-            // ld_i64 tmp_N2,env,-8ULL
+            // ld_i64 tmp_N2,env,-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV
             EMIT_INSTR_BEFORE(ctx, &ctx->instr_head, &ctx->instr_tail, c_next, ld_i64, 0, 0,
                               SLOT_OP(SUB_SLOT_TMP, tmp2),
-                              ENV_OP(0), IMM_OP(-8ULL));
+                              ENV_OP(0), IMM_OP(-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV));
 
             for (int i = 0; i < ctx->next_tmp_idx; ++i) {
                 if (test_bit(buf, i)) {

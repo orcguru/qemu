@@ -39,6 +39,23 @@ The x86 float_status probes emit, among others:
   QEMU_OFFSETOF_FLOAT_STATUS_<MEMBER>
   QEMU_OFFSETOF_CPUARCHSTATE_SSE_STATUS_<MEMBER>
 
+Additional tentative-definition probes yield, for EVERY member of the
+QEMUAOT_AUX auxiliary structure at CPUState.neg.qemuaot_aux, the byte distance
+from that member to the start of CPUArchState (env):
+
+  sizeof(CPUState) - offsetof(CPUState, neg.qemuaot_aux.<member>)
+
+(equivalently: sizeof(CPUState) -
+ (size_t)&(((CPUState*)0)->neg.qemuaot_aux.<member>)).  Each is emitted as an
+INTEGER LITERAL macro DISTANCE_FROM_<MEMBER>_TO_ENV, e.g.
+DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV; the historical short name
+DISTANCE_FROM_SSP_TO_ENV is kept as a same-valued alias for the
+shadow_stack_pointer member.  Literals are required because consumers include
+qemu_cpu_sizes.h with a DIFFERENT set of QEMU headers - a sizeof() expression
+would either not compile there or describe the wrong layout, and a literal also
+works in #if.  Like every other value here, these come from ELF symbol sizes,
+so nothing is executed and the probes work for cross builds too.
+
 Requires: python3 + the compiler recorded in compile_commands.json.
 No binutils/nm needed (ELF parsing is done here).
 """
@@ -66,6 +83,37 @@ FLOAT_FIELD_SIZE_PROBE = PROBE_PREFIX + "float_status_field"
 FLOAT_BASE_OFF_PROBE = "qemu_float_status_base_off_probe_"
 FLOAT_TYPE_MEMBER_OFF_PREFIX = "qemu_float_status_type_member_off_probe_"
 FLOAT_ABS_MEMBER_OFF_PREFIX = "qemu_float_status_abs_member_off_probe_"
+
+# Distance from each QEMUAOT_AUX member to CPUArchState.
+# Sized like the other probes: array length == value + 1 (so the ELF
+# symbol size minus 1 is the value), never an empty array.
+#
+# QEMUAOT_AUX is __attribute__((packed)) in the QEMU tree; offsetof() handles
+# that correctly, so no manual packing assumptions are made here.
+QEMUAOT_AUX_DEFAULT_PATH = "neg.qemuaot_aux"
+QEMUAOT_AUX_DEFAULT_MEMBERS = (
+    "counters_helper_default",
+    "counters_helper_qemuaot",
+    "counter_x86_bb",
+    "counter_x86_inst",
+    "counter_call_default",
+    "counter_call_qemuaot",
+    "aot_stack",
+    "runtime_stack",
+    "riscv64_thread_pointer",
+    "shadow_stack_pointer",
+)
+AUX_DISTANCE_PROBE_PREFIX = PROBE_PREFIX + "aux_distance_"
+
+# Legacy short name: DISTANCE_FROM_SSP_TO_ENV still refers to the
+# shadow_stack_pointer member of QEMUAOT_AUX.
+SSP_DISTANCE_DEFAULT_FIELD = (QEMUAOT_AUX_DEFAULT_PATH +
+                              ".shadow_stack_pointer")
+SSP_DISTANCE_PROBE = PROBE_PREFIX + "distance_from_ssp_to_env"
+
+
+def distance_macro(member):
+    return "DISTANCE_FROM_" + c_macro_ident(member) + "_TO_ENV"
 
 _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 _FIELD_PATH_RE = re.compile(
@@ -244,11 +292,18 @@ PROBE_TEMPLATE = """\
 """
 
 
-def build_probe(offsets, float_cfg=None):
+def build_probe(offsets, float_cfg=None, distance_probes=None):
     lines = [
         "char %sCPUState[sizeof(CPUState)];" % PROBE_PREFIX,
         "char %sCPUArchState[sizeof(CPUArchState)];" % PROBE_PREFIX,
     ]
+
+    for symbol, field in (distance_probes or []):
+        lines.append("")
+        lines.append("/* Distance from CPUState.%s to env. */" % field)
+        lines.append(
+            "char %s[sizeof(CPUState) - offsetof(CPUState, %s) + 1u];"
+            % (symbol, field))
 
     if float_cfg:
         owner = float_cfg["owner"]
@@ -361,6 +416,26 @@ def main():
                     help="repeatable; emit offsetof(float_status, MEMBER) and "
                          "offsetof(CPUArchState, sse_status.MEMBER); implies "
                          "--sse-status")
+    ap.add_argument("--aux-path", default=QEMUAOT_AUX_DEFAULT_PATH,
+                    metavar="FIELD",
+                    help="member designator of the QEMUAOT_AUX struct in "
+                         "CPUState (default: %s)" % QEMUAOT_AUX_DEFAULT_PATH)
+    ap.add_argument("--aux-member", dest="aux_members", action="append",
+                    default=None, metavar="MEMBER",
+                    help="repeatable; REPLACES the default QEMUAOT_AUX member "
+                         "list (default: the %d members of QEMUAOT_AUX)"
+                         % len(QEMUAOT_AUX_DEFAULT_MEMBERS))
+    ap.add_argument("--no-aux-distance", dest="aux_distance",
+                    action="store_false", default=True,
+                    help="skip the DISTANCE_FROM_<MEMBER>_TO_ENV family")
+    ap.add_argument("--ssp-distance-field", default=SSP_DISTANCE_DEFAULT_FIELD,
+                    metavar="FIELD",
+                    help="legacy short-name macro DISTANCE_FROM_SSP_TO_ENV: "
+                         "field designator of the shadow stack pointer in "
+                         "CPUState (default: %s)" % SSP_DISTANCE_DEFAULT_FIELD)
+    ap.add_argument("--no-ssp-distance", dest="ssp_distance",
+                    action="store_false", default=True,
+                    help="skip only the legacy DISTANCE_FROM_SSP_TO_ENV alias")
     ap.add_argument("--keep", action="store_true", help="keep the probe .c/.o")
     a = ap.parse_args()
 
@@ -401,6 +476,40 @@ def main():
                 "Warning: %s.%s is an x86-specific field; target is %s.\n"
                 % (owner, field, a.target))
 
+    # --- QEMUAOT_AUX member -> env distances -------------------------------
+    # Each entry is (member, full field designator, probe symbol).  The symbol
+    # is index-based so any valid C member designator is safe as a C name.
+    aux_path = validate_c_field_path(a.aux_path.strip(), "--aux-path")
+    members = a.aux_members if a.aux_members else QEMUAOT_AUX_DEFAULT_MEMBERS
+    aux_entries = []
+    distance_probes = []
+    if a.aux_distance:
+        seen = set()
+        for i, spec in enumerate(members):
+            member = validate_c_field_path(spec.strip(), "--aux-member")
+            field = aux_path + "." + member
+            symbol = AUX_DISTANCE_PROBE_PREFIX + str(i)
+            macro = distance_macro(member)
+            if macro in seen:
+                raise SystemExit("duplicate distance macro %s" % macro)
+            seen.add(macro)
+            aux_entries.append((member, field, symbol, macro))
+            distance_probes.append((symbol, field))
+        if not aux_entries:
+            raise SystemExit("--aux-member given but empty list")
+
+    # Legacy short name.  Reuse the matching probe when possible (no duplicate
+    # .bss symbol), otherwise add one extra probe for the overridden field.
+    ssp_field = None
+    ssp_symbol = None
+    if a.ssp_distance:
+        ssp_field = validate_c_field_path(a.ssp_distance_field.strip(),
+                                          "--ssp-distance-field")
+        ssp_symbol = next((e[2] for e in aux_entries if e[1] == ssp_field), None)
+        if ssp_symbol is None:
+            ssp_symbol = SSP_DISTANCE_PROBE
+            distance_probes.append((ssp_symbol, ssp_field))
+
     src, args, cwd = pick_command(a.build_dir, a.target, a.from_source)
 
     tmpdir = tempfile.mkdtemp(prefix="qemu-sizes-") if a.keep else None
@@ -408,7 +517,7 @@ def main():
     probe_c = os.path.join(work, "probe.c")
     probe_o = os.path.join(work, "probe.o")
     with open(probe_c, "w") as f:
-        f.write(build_probe(offsets, float_cfg))
+        f.write(build_probe(offsets, float_cfg, distance_probes))
 
     compile_probe(args, cwd, probe_c, probe_o)
     sizes = elf_symbol_sizes(probe_o)
@@ -423,6 +532,8 @@ def main():
 
     s_cs = need(PROBE_PREFIX + "CPUState")
     s_env = need(PROBE_PREFIX + "CPUArchState")
+    aux_values = [(e[0], e[1], e[3], need(e[2]) - 1) for e in aux_entries]
+    s_ssp_distance = (need(ssp_symbol) - 1) if ssp_symbol else None
 
     float_values = None
     if float_cfg:
@@ -459,6 +570,25 @@ def main():
         "#define QEMU_OFFSETOF_ENV_IN_ARCHCPU  QEMU_SIZEOF_CPUSTATE",
         "",
     ]
+    if aux_values or s_ssp_distance is not None:
+        lines += [
+            "/* Byte distances from CPUState.%s.<member> to the start of" % aux_path,
+            " * CPUArchState (env).  QEMU places CPUArchState immediately after",
+            " * CPUState, so each value is",
+            " *   sizeof(CPUState) - offsetof(CPUState, %s.<member>)" % aux_path,
+            " * These MUST be integer literals: consumers include this header",
+            " * with a different set of QEMU headers, where CPUState may be",
+            " * undeclared or laid out differently, so a sizeof() expression",
+            " * would be wrong (and would not work in #if).",
+            " * Regenerate whenever QEMU changes (make qemu-cpu-sizes). */",
+        ]
+        for member, field, macro, value in aux_values:
+            lines.append("/* CPUState.%s */" % field)
+            lines.append("#define %s  %d" % (macro, value))
+        if s_ssp_distance is not None:
+            lines.append("/* Historical short name for CPUState.%s */" % ssp_field)
+            lines.append("#define DISTANCE_FROM_SSP_TO_ENV  %d" % s_ssp_distance)
+        lines.append("")
     if offsets:
         lines.append("/* offsetof() values */")
         for i, (ty, field) in enumerate(offsets):
@@ -520,6 +650,11 @@ def main():
     print("reused flags from : %s" % src)
     print("sizeof(CPUState)     = %d  (0x%x)" % (s_cs, s_cs))
     print("sizeof(CPUArchState) = %d  (0x%x)" % (s_env, s_env))
+    for member, field, macro, value in aux_values:
+        print("%s = %d  (0x%x)" % (macro, value, value))
+    if s_ssp_distance is not None:
+        print("DISTANCE_FROM_SSP_TO_ENV = %d  (0x%x)"
+              % (s_ssp_distance, s_ssp_distance))
     for i, (ty, field) in enumerate(offsets):
         print("offsetof(%s, %-20s) = %d" % (ty, field, sizes[OFF_PREFIX + str(i)] - 1))
     if float_cfg:
