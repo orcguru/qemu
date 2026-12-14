@@ -7403,6 +7403,9 @@ void register_for_aot_helper(const char *name, uint64_t addr, const char *ret_ty
         fprintf(stderr, "%s found hash collision: %s vs %s\n", __FUNCTION__, name, helper_funcs[hidx].name);
     }
     helper_funcs[hidx].name = name;
+    if (strcmp(name, "memset") == 0) {
+        helper_funcs[hidx].name = "helper_memset";
+    }
     helper_funcs[hidx].addr = addr;
     int ret_bit_cnt = 0;
     if (strcmp(ret_type, "tl") == 0 || strstr(ret_type, "ptr") != NULL) {
