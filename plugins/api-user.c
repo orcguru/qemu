@@ -22,63 +22,63 @@ void *qemu_plugin_get_current_cpu(void)
 }
 
 QEMU_PLUGIN_EXPORT
-uint64_t *qemu_plugin_get_aot_cnt_ptr(void)
+uint64_t *qemu_plugin_get_x86_bb_ptr(void)
 {
     CPUState *cpu = current_cpu;
     if (!cpu) {
         return NULL;
     }
-    return &cpu->neg.iec.aot_cnt;
+    return &cpu->neg.qemuaot_aux.counter_x86_bb;
 }
 
 QEMU_PLUGIN_EXPORT
-uint64_t *qemu_plugin_get_jmp_ind_callback_cnt_ptr(void)
+uint64_t *qemu_plugin_get_x86_inst_ptr(void)
 {
     CPUState *cpu = current_cpu;
     if (!cpu) {
         return NULL;
     }
-    return &cpu->neg.iec2.jmp_ind_callback_cnt;
+    return &cpu->neg.qemuaot_aux.counter_x86_inst;
 }
 
 QEMU_PLUGIN_EXPORT
-uint64_t *qemu_plugin_get_trampoline_cnt_ptr(void)
+uint64_t *qemu_plugin_get_call_default_ptr(void)
 {
     CPUState *cpu = current_cpu;
     if (!cpu) {
         return NULL;
     }
-    return &cpu->neg.iec2.trampoline_cnt;
+    return &cpu->neg.qemuaot_aux.counter_call_default;
 }
 
 QEMU_PLUGIN_EXPORT
-uint64_t *qemu_plugin_get_helper1_cnt_ptr(void)
+uint64_t *qemu_plugin_get_call_qemuaot_ptr(void)
 {
     CPUState *cpu = current_cpu;
     if (!cpu) {
         return NULL;
     }
-    return &cpu->neg.iec2.helper1_cnt;
+    return &cpu->neg.qemuaot_aux.counter_call_qemuaot;
 }
 
 QEMU_PLUGIN_EXPORT
-uint64_t *qemu_plugin_get_helper2_cnt_ptr(void)
+uint64_t **qemu_plugin_get_counters_helper_default_ptr(void)
 {
     CPUState *cpu = current_cpu;
     if (!cpu) {
         return NULL;
     }
-    return &cpu->neg.iec2.helper2_cnt;
+    return &cpu->neg.qemuaot_aux.counters_helper_default;
 }
 
 QEMU_PLUGIN_EXPORT
-uint64_t *qemu_plugin_get_helper_counters_ptr()
+uint64_t **qemu_plugin_get_counters_helper_qemuaot_ptr(void)
 {
     CPUState *cpu = current_cpu;
     if (!cpu) {
         return NULL;
     }
-    return cpu->neg.iec3.helper_counters;
+    return &cpu->neg.qemuaot_aux.counters_helper_qemuaot;
 }
 
 /*

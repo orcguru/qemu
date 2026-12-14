@@ -599,22 +599,22 @@ QEMU_PLUGIN_API
 void *qemu_plugin_get_current_cpu(void);
 
 QEMU_PLUGIN_API
-uint64_t *qemu_plugin_get_aot_cnt_ptr(void);
+uint64_t *qemu_plugin_get_x86_bb_ptr(void);
 
 QEMU_PLUGIN_API
-uint64_t *qemu_plugin_get_jmp_ind_callback_cnt_ptr(void);
+uint64_t *qemu_plugin_get_x86_inst_ptr(void);
 
 QEMU_PLUGIN_API
-uint64_t *qemu_plugin_get_trampoline_cnt_ptr(void);
+uint64_t *qemu_plugin_get_call_default_ptr(void);
 
 QEMU_PLUGIN_API
-uint64_t *qemu_plugin_get_helper1_cnt_ptr(void);
+uint64_t *qemu_plugin_get_call_qemuaot_ptr(void);
 
 QEMU_PLUGIN_API
-uint64_t *qemu_plugin_get_helper2_cnt_ptr(void);
+uint64_t **qemu_plugin_get_counters_helper_default_ptr(void);
 
 QEMU_PLUGIN_API
-uint64_t *qemu_plugin_get_helper_counters_ptr();
+uint64_t **qemu_plugin_get_counters_helper_qemuaot_ptr(void);
 
 /**
  * qemu_plugin_get_hwaddr() - return handle for memory operation

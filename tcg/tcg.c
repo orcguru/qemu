@@ -7399,7 +7399,7 @@ size_t helper_funcs_count = HELPER_HASH_N;
 void register_for_aot_helper(const char *name, uint64_t addr, const char *ret_type)
 {
     uint32_t hidx = helper_name_hash(name);
-    if (helper_funcs[hidx].name && strcmp(name, helper_funcs[hidx].name) != 0) {
+    if (strcmp(name, "memset") && helper_funcs[hidx].name && strcmp(name, helper_funcs[hidx].name) != 0) {
         fprintf(stderr, "%s found hash collision: %s vs %s\n", __FUNCTION__, name, helper_funcs[hidx].name);
     }
     helper_funcs[hidx].name = name;

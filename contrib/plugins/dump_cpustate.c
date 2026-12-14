@@ -8,12 +8,7 @@
 #include <glib.h>
 #include <qemu-plugin.h>
 #include "tcg/tcg-aot.h"
-
-const char *helper_str[] = {
-    #define X(name) #name,
-    HELPER_LIST
-    #undef X
-};
+#include "tcg/helper_hash.h"
 
 QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
 static GMutex lock;
@@ -21,40 +16,41 @@ static GMutex lock;
 /* 声明外部函数，但不使用CPUState类型 */
 /* 这些函数在plugin-helpers.c中定义 */
 extern void *qemu_plugin_get_current_cpu(void);
-extern uint64_t *qemu_plugin_get_aot_cnt_ptr(void);
+extern helper_func_t helper_funcs[HELPER_HASH_N];
 
 static void dump_cpustate_stats(void *cpu_opaque)
 {   
     printf("  Plugin Statistics:\n");
     
     /* 获取计数器指针 */
-    uint64_t *aot_cnt = qemu_plugin_get_aot_cnt_ptr();
-    if (aot_cnt) {
-        printf("    aot_cnt: %lu\n", *aot_cnt);
-    } else {
-        printf("    aot_cnt: NULL pointer (current_cpu might be NULL)\n");
-    }
-
-    uint64_t *ptr_cnt = qemu_plugin_get_jmp_ind_callback_cnt_ptr();
+    uint64_t *ptr_cnt = NULL;
+    ptr_cnt = qemu_plugin_get_x86_bb_ptr();
     if (ptr_cnt) {
-        printf("    jmp_ind_callback_cnt: %lu\n", *ptr_cnt);
+        printf("    x86_bb: %lu\n", *ptr_cnt);
     }
-    ptr_cnt = qemu_plugin_get_trampoline_cnt_ptr();
+    ptr_cnt = qemu_plugin_get_x86_inst_ptr();
     if (ptr_cnt) {
-        printf("    trampoline_cnt: %lu\n", *ptr_cnt);
+        printf("    x86_inst: %lu\n", *ptr_cnt);
     }
-    ptr_cnt = qemu_plugin_get_helper1_cnt_ptr();
+    ptr_cnt = qemu_plugin_get_call_default_ptr();
     if (ptr_cnt) {
-        printf("    helper1_cnt: %lu\n", *ptr_cnt);
+        printf("    call_default: %lu\n", *ptr_cnt);
     }
-    ptr_cnt = qemu_plugin_get_helper2_cnt_ptr();
+    ptr_cnt = qemu_plugin_get_call_qemuaot_ptr();
     if (ptr_cnt) {
-        printf("    helper2_cnt: %lu\n", *ptr_cnt);
+        printf("    call_qemuaot: %lu\n", *ptr_cnt);
     }
-    ptr_cnt = qemu_plugin_get_helper_counters_ptr();
-    for (int i = 0; i < HELPER_MAX_aot; ++i) {
-        if (ptr_cnt) {
-            printf("    %s: %lu\n", helper_str[i], ptr_cnt[i]);
+    uint64_t **array_ptr = NULL;
+    array_ptr = qemu_plugin_get_counters_helper_default_ptr();
+    for (int i = 0; i < HELPER_HASH_N; ++i) {
+        if ((*array_ptr)[i]) {
+            printf("    %s: %lu\n", helper_funcs[i].name, (*array_ptr)[i]);
+        }
+    }
+    array_ptr = qemu_plugin_get_counters_helper_qemuaot_ptr();
+    for (int i = 0; i < HELPER_HASH_N; ++i) {
+        if ((*array_ptr)[i]) {
+            printf("    %s: %lu\n", helper_funcs[i].name, (*array_ptr)[i]);
         }
     }
 }

@@ -3244,9 +3244,9 @@ static void tcg_target_qemu_aot_prologue(TCGContext *s)
     tcg_out_ld(s, TCG_TYPE_V128, TCG_REG_V30, TCG_AREG0, 0x720 + 0*16);
     tcg_out_ld(s, TCG_TYPE_V128, TCG_REG_V31, TCG_AREG0, 0x720 + 1*16);
 
-    tcg_out_st(s, TCG_TYPE_I64, TCG_REG_SP, TCG_AREG0, -56);
-    tcg_out_ld(s, TCG_TYPE_I64, TCG_REG_SP, TCG_AREG0, -64);
-    tcg_out_st(s, TCG_TYPE_I64, TCG_REG_TP, TCG_AREG0, -80);
+    tcg_out_st(s, TCG_TYPE_I64, TCG_REG_SP, TCG_AREG0, -(sizeof(CPUState) - (size_t)&(((CPUState*)0)->neg.qemuaot_aux.runtime_stack)));
+    tcg_out_ld(s, TCG_TYPE_I64, TCG_REG_SP, TCG_AREG0, -(sizeof(CPUState) - (size_t)&(((CPUState*)0)->neg.qemuaot_aux.aot_stack)));
+    tcg_out_st(s, TCG_TYPE_I64, TCG_REG_TP, TCG_AREG0, -(sizeof(CPUState) - (size_t)&(((CPUState*)0)->neg.qemuaot_aux.riscv64_thread_pointer)));
     tcg_out_mov(s, TCG_TYPE_PTR, TCG_AREG0, TCG_REG_T2);
     tcg_out_opc_imm(s, OPC_JALR, TCG_REG_ZERO, TCG_REG_RA, 0);
 

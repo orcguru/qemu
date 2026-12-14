@@ -352,39 +352,18 @@ typedef union IcountDecr {
 } IcountDecr;
 
 #ifdef AOT
-typedef struct __attribute__((packed)) InstrExecCountersGroup3 {
-    uint64_t *helper_counters;
-    uint64_t reserved;
-} InstrExecCountersGroup3;
-
-typedef struct __attribute__((packed)) TPBackupForRISCV64 {
-    uint64_t tp;
-    uint64_t pad;
-} TPBackupForRISCV64;
-
-typedef struct __attribute__((packed)) StackRecord {
+typedef struct __attribute__((packed)) QEMUAOT_AUX {
+    uint64_t *counters_helper_default;
+    uint64_t *counters_helper_qemuaot;
+    uint64_t counter_x86_bb;
+    uint64_t counter_x86_inst;
+    uint64_t counter_call_default;
+    uint64_t counter_call_qemuaot;
     uint64_t aot_stack;
     uint64_t runtime_stack;
-} StackRecord;
-
-typedef struct __attribute__((packed)) InstrExecCounters {
-    uint64_t aot_cnt;
-    uint64_t reserved;
-} InstrExecCounters;
-
-typedef struct __attribute__((packed)) InstrExecCountersGroup2 {
-    uint64_t jmp_ind_callback_cnt;
-    uint64_t trampoline_cnt;
-    uint64_t helper1_cnt;
-    uint64_t helper2_cnt;
-} InstrExecCountersGroup2;
-
-typedef struct __attribute__((packed)) PackedShadowStackInfo {
-    uint64_t reserved;
-    uint64_t shadow_stack_pointer_upper_bound;
-    uint64_t shadow_stack_pointer_lower_bound;
+    uint64_t riscv64_thread_pointer;
     uint64_t shadow_stack_pointer;
-} PackedShadowStackInfo;
+} QEMUAOT_AUX;
 #endif
 
 /**
@@ -409,13 +388,10 @@ typedef struct CPUNegativeOffsetState {
     IcountDecr icount_decr;
     bool can_do_io;
 #ifdef AOT
-    InstrExecCountersGroup3 iec3 __attribute__((aligned(16)));  // 16
-    InstrExecCountersGroup2 iec2 __attribute__((aligned(16)));  // 32
-    TPBackupForRISCV64 tpbr __attribute__((aligned(16)));       // 16
-    // FIXME: put sr close to the horizon maybe for better cache performance
-    StackRecord sr __attribute__((aligned(16)));                // 16
-    InstrExecCounters iec __attribute__((aligned(16)));         // 16
-    PackedShadowStackInfo ssi __attribute__((aligned(16)));     // 32
+    // FIXME: remove any constant dependencies on offset of any specific field!!!
+    // FIXME: remove stack record after verified that by reserve enough space in DEFAULT-CC caller,
+    // there will be no risk of stack-overflow
+    QEMUAOT_AUX qemuaot_aux __attribute__((aligned(16)));
 #endif
 } CPUNegativeOffsetState;
 

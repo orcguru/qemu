@@ -57,6 +57,7 @@ bool cpu_exists(int64_t id)
 
 #ifdef AOT
 #include "tcg/tcg-aot.h"
+#include "tcg/helper_hash.h"
 #endif
 
 CPUState *cpu_create(const char *typename)
@@ -69,14 +70,14 @@ CPUState *cpu_create(const char *typename)
         exit(EXIT_FAILURE);
     }
 #ifdef AOT
-    // tcg_target_qemu_aot_prologue initializes tpbr for RISCV64
-    cpu->neg.iec.aot_cnt = 0;
-    cpu->neg.iec2.jmp_ind_callback_cnt = 0;
-    cpu->neg.iec2.trampoline_cnt = 0;
-    cpu->neg.iec2.helper1_cnt = 0;
-    cpu->neg.iec2.helper2_cnt = 0;
-    cpu->neg.iec3.helper_counters = (uint64_t *)g_malloc0(8*HELPER_MAX_aot);
-    assert(cpu->neg.iec3.helper_counters);
+    memset(&cpu->neg.qemuaot_aux, 0, sizeof(QEMUAOT_AUX));
+    cpu->neg.qemuaot_aux.counters_helper_default = (uint64_t *)g_malloc0(HELPER_HASH_N * sizeof(uint64_t));
+    assert(cpu->neg.qemuaot_aux.counters_helper_default);
+    memset(cpu->neg.qemuaot_aux.counters_helper_default, 0, HELPER_HASH_N * sizeof(uint64_t));
+    cpu->neg.qemuaot_aux.counters_helper_qemuaot = (uint64_t *)g_malloc0(HELPER_HASH_N * sizeof(uint64_t));
+    assert(cpu->neg.qemuaot_aux.counters_helper_qemuaot);
+    memset(cpu->neg.qemuaot_aux.counters_helper_qemuaot, 0, HELPER_HASH_N * sizeof(uint64_t));
+
 #define SHADOW_STACK_SIZE   ((16 + 2) * qemu_real_host_page_size())
     uint64_t ptr = (uint64_t)mmap(0, SHADOW_STACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(ptr != -1UL);
@@ -84,11 +85,9 @@ CPUState *cpu_create(const char *typename)
     assert(ret == 0);
     ret = mprotect((void *)(ptr + (SHADOW_STACK_SIZE - qemu_real_host_page_size())), qemu_real_host_page_size(), PROT_NONE);
     assert(ret == 0);
-    cpu->neg.ssi.shadow_stack_pointer = (ptr + (SHADOW_STACK_SIZE - qemu_real_host_page_size()) - 32);
-    cpu->neg.ssi.shadow_stack_pointer_upper_bound = ptr + (SHADOW_STACK_SIZE - qemu_real_host_page_size()) - 16;
-    cpu->neg.ssi.shadow_stack_pointer_lower_bound = ptr + qemu_real_host_page_size() + 16 /*safety margin*/ + 4096 /*margin for shadow_call_offset*/;
-    qemu_log_mask(LOG_AOT, "%s shadow_stack:%lx SS[%lx]:%lx %lx\n", __FUNCTION__, cpu->neg.ssi.shadow_stack_pointer_lower_bound, (unsigned long)&(cpu->neg.ssi.shadow_stack_pointer), cpu->neg.ssi.shadow_stack_pointer, cpu->neg.ssi.shadow_stack_pointer_upper_bound);
-// Reserve two pages at boundaries to trap overflow accesses
+    cpu->neg.qemuaot_aux.shadow_stack_pointer = (ptr + (SHADOW_STACK_SIZE - qemu_real_host_page_size()) - 32);
+    qemu_log_mask(LOG_AOT, "%s shadow_stack:SS[%lx]:%lx\n", __FUNCTION__, (unsigned long)&(cpu->neg.qemuaot_aux.shadow_stack_pointer), cpu->neg.qemuaot_aux.shadow_stack_pointer);
+    // Reserve two pages at boundaries to trap overflow accesses
 #define AOT_STACK_SIZE   ((64 + 2) * qemu_real_host_page_size())
     ptr = (uint64_t)mmap(0, AOT_STACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(ptr != -1UL);
@@ -97,8 +96,8 @@ CPUState *cpu_create(const char *typename)
     ret = mprotect((void *)(ptr + (AOT_STACK_SIZE - qemu_real_host_page_size())), qemu_real_host_page_size(), PROT_NONE);
     assert(ret == 0);
     // FIXME: reuse host stack, reserve some space for AOT spills
-    cpu->neg.sr.aot_stack = (ptr + AOT_STACK_SIZE / 2);
-    cpu->neg.sr.runtime_stack = -1UL;
+    cpu->neg.qemuaot_aux.aot_stack = (ptr + AOT_STACK_SIZE / 2);
+    cpu->neg.qemuaot_aux.runtime_stack = -1UL;
     qemu_log_mask(LOG_AOT, "%s aot_stack:[%lx - %lx)\n", __FUNCTION__, (ptr + qemu_real_host_page_size()), ((ptr + qemu_real_host_page_size()) + AOT_STACK_SIZE - 2*qemu_real_host_page_size()));
 #endif
     return cpu;
