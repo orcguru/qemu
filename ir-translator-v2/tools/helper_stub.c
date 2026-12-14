@@ -1071,4 +1071,4 @@ void helper_xrstor() {}
 void helper_xsave() {}
 void helper_xsaveopt() {}
 void helper_xsetbv() {}
-void memset() {}
+void helper_memset() {}

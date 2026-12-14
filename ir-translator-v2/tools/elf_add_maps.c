@@ -1295,7 +1295,7 @@ static const HelperEntry kHelperHash[] = {
     {"helper_xsave", 433},
     {"helper_xsaveopt", 587},
     {"helper_xsetbv", 261},
-    {"memset", 121},
+    {"helper_memset", 121},
 };
 
 static const HelperEntry *g_hash = kHelperHash;

@@ -1,0 +1,46 @@
+XMM0:$0x360
+XMM1:$0x3a0
+XMM2:$0x3e0
+XMM3:$0x420
+XMM4:$0x460
+XMM5:$0x4a0
+XMM6:$0x4e0
+XMM7:$0x520
+XMM8:$0x560
+XMM9:$0x5a0
+XMM10:$0x5e0
+XMM11:$0x620
+XMM12:$0x660
+XMM13:$0x6a0
+XMM14:$0x6e0
+XMM15:$0x720
+XMM_t0:$0xb60
+
+EXTERNAL:$0x7b0:
+mov_i64 loc40,$0x706050403020100
+add_i64 loc41,rsp,$0xffffffffffffffc0
+qemu_st_i64 loc40,loc41,noat+al+leq,2
+mov_i64 loc40,$0xf0e0d0c0b0a0908
+add_i64 loc41,rsp,$0xffffffffffffffc8
+qemu_st_i64 loc40,loc41,noat+al+leq,2
+mov_i64 loc40,$0x1716151413121110
+add_i64 loc41,rsp,$0xffffffffffffffd0
+qemu_st_i64 loc40,loc41,noat+al+leq,2
+jmp_direct $0x7b2
+
+EXTERNAL:$0x7b2:
+add_i64 loc30,rsp,$0xffffffffffffffc0
+call memset,$0x0,$1,loc20,loc30,$0x0,$0x10
+add_i64 loc43,loc20,$0x0
+qemu_ld_i64 loc21,loc43,noat+al+leq,2
+mov_i64 rax,loc21
+add_i64 loc43,loc20,$0x8
+qemu_ld_i64 loc22,loc43,noat+al+leq,2
+mov_i64 rbx,loc22
+add_i64 loc43,loc20,$0x10
+qemu_ld_i64 loc23,loc43,noat+al+leq,2
+mov_i64 cc_src,loc23
+call dump_registers,$0x0,$0,env,$0x0
+mov_i64 rdi,$0x7f
+mov_i64 rax,$0xe7
+call syscall,$0x0,$0,env,$0x2
