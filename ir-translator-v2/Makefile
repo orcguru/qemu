@@ -1472,6 +1472,16 @@ test-asm-update: $(TCG_MAPPER)
 #     HELPER_QEMU_STDBUF= to disable, or replace it with another wrapper.  If
 #     stdbuf is not on PATH the case runs without it (with a note) instead of
 #     failing.  See the variable block below.
+#   * Cases EXPECTED TO FAIL (i.e. their .exp file has STDERR:/qemu: lines,
+#     such as "qemu: uncaught target signal 8 ... - core dumped") can have the
+#     OS send qemu-x86_64 a signal, which would otherwise drop a core file in
+#     the working tree.  For exactly those cases the qemu command runs inside a
+#     subshell with `ulimit -c 0`; the subshell is what makes this TEMPORARY -
+#     the case recipe's own limit (and every other process) is left untouched.
+#     The case list comes from the .exp files themselves (nerr from the .exp
+#     parser for the recipe, and the stderr_cases scan for the banner).  Set
+#     HELPER_DISABLE_CORE=0 to keep the system's core-dump setting everywhere.
+#     See the variable block below.
 #   * Cases run IN PARALLEL.  `test-helper` fans them out through a recursive
 #     `make -j$(HELPER_JOBS)`, with one phony goal per .tir.  HELPER_JOBS
 #     defaults to min(nproc, 8) because each case launches a full qemu-user
@@ -1574,6 +1584,7 @@ test-asm-update: $(TCG_MAPPER)
 #   make test-helper HELPER_QEMU_PLUGIN=/path/to/libdump_cpustate.so
 #   make test-helper HELPER_QEMU_PLUGIN=           # disable -plugin
 #   make test-helper HELPER_QEMU_STDBUF=           # disable unbuffered stdio
+#   make test-helper HELPER_DISABLE_CORE=0         # keep system core-dump limit
 #   make test-helper HELPER_ELF_ADD_MAPS=/path/to/elf_add_maps
 #   make test-helper HELPER_QEMU_STRICT=1  # fail on non-zero qemu exit code
 #   make test-helper ONLY=helper_vpgather            # just one family
@@ -1632,6 +1643,18 @@ HELPER_QEMU_PLUGIN   ?= $(HELPER_QEMU_DIR)/contrib/plugins/libdump_cpustate.so
 # Set it to a different .so to override, or to empty to run without -plugin:
 #   make test-helper HELPER_QEMU_PLUGIN=
 #   make test-helper HELPER_QEMU_PLUGIN=/some/where/libdump_cpustate.so
+
+# --- core dumps for expected-failure cases -----------------------------------
+# An exception scenario ends with the OS signalling qemu-user; with the default
+# core-dump limit that produces a core file.  Only cases whose .exp contains
+# STDERR:/qemu: expectations are "expected to fail", so only they get
+# `ulimit -c 0`, applied in a subshell around the qemu invocation.  Default ON.
+#   make test-helper HELPER_DISABLE_CORE=0      # leave system setting intact
+# This is an ordinary make variable, inherited by the recursive per-case make
+# (and test-san / coverage) like the other switches above.
+HELPER_DISABLE_CORE      ?= 1
+HELPER_DISABLE_CORE_OFF  := 0 off no false OFF NO FALSE Off No False
+HELPER_DISABLE_CORE_FLAG := $(if $(filter-out $(HELPER_DISABLE_CORE_OFF),$(strip $(HELPER_DISABLE_CORE))),1,0)
 
 # --- unbuffered stdio wrapper for qemu ---------------------------------------
 # The QEMU process (and its -plugin) may vanish abruptly on an exception, so
@@ -1781,6 +1804,11 @@ $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
 		exit 0; \
 	fi; \
 	echo "    .exp: $$nreg register expectation(s), $$nerr stderr expectation(s)"; \
+	no_core=0; \
+	if [ "$(HELPER_DISABLE_CORE_FLAG)" = 1 ] && [ "$$nerr" -gt 0 ]; then \
+		no_core=1; \
+		echo "       core dumps disabled for this qemu run (expected-failure case)"; \
+	fi; \
 	rm -rf "$$scratch"; mkdir -p "$$scratch"; \
 	if ! cp -f "$$tir" "$$scratch/" 2> "$(HELPER_OUT)/$$name.cp.err"; then \
 		echo "FAIL: $$tir (could not stage .tir into scratch)"; \
@@ -1830,7 +1858,10 @@ $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
 		qemu_prefix=""; \
 	fi; \
 	qrc=0; \
-	$$qemu_prefix $(HELPER_QEMU) -d aot -D "$$log" $$qemu_plugin_args "$$scratch/example" > "$(HELPER_OUT)/$$name.qemu.out" 2> "$(HELPER_OUT)/$$name.qemu.err" || qrc=$$?; \
+	( \
+		if [ "$$no_core" = 1 ]; then ulimit -c 0; fi; \
+		exec $$qemu_prefix $(HELPER_QEMU) -d aot -D "$$log" $$qemu_plugin_args "$$scratch/example" \
+	) > "$(HELPER_OUT)/$$name.qemu.out" 2> "$(HELPER_OUT)/$$name.qemu.err" || qrc=$$?; \
 	echo "$$qrc" > "$(HELPER_OUT)/$$name.qemu.exitcode"; \
 	if [ "$$qrc" -ne 0 ] && [ "$(HELPER_QEMU_STRICT)" = 1 ]; then \
 		echo "FAIL: $$tir (qemu-x86_64 exited $$qrc - see $(HELPER_OUT)/$$name.qemu.err)"; \
@@ -1997,6 +2028,7 @@ test-helper: $(TCG_MAPPER)
 	echo "qemu                  : $(HELPER_QEMU)"; \
 	echo "qemu plugin           : $(if $(strip $(HELPER_QEMU_PLUGIN)),$(HELPER_QEMU_PLUGIN),(none))"; \
 	echo "stdio wrapper         : $(if $(strip $(HELPER_QEMU_STDBUF)),$(HELPER_QEMU_STDBUF),(none))"; \
+	echo "core dumps            : $(if $(filter 1,$(HELPER_DISABLE_CORE_FLAG)),disabled for $$stderr_cases expected-failure case(s),(system default))"; \
 	echo "mapper flags         : $(if $(strip $(HELPER_MAPPER_FLAGS)),$(strip $(HELPER_MAPPER_FLAGS)),(none))"; \
 	echo "stress exception     : $(if $(STRESS_EXCEPTION_FLAG),$(STRESS_EXCEPTION_FLAG),off)"; \
 	echo "parallel jobs         : $$jobs_disp (HELPER_JOBS=1 to serialise)"; \
