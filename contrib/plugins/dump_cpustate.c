@@ -16,7 +16,6 @@ static GMutex lock;
 /* 声明外部函数，但不使用CPUState类型 */
 /* 这些函数在plugin-helpers.c中定义 */
 extern void *qemu_plugin_get_current_cpu(void);
-extern helper_func_t helper_funcs[HELPER_HASH_N];
 
 static void dump_cpustate_stats(void *cpu_opaque)
 {   
@@ -41,16 +40,17 @@ static void dump_cpustate_stats(void *cpu_opaque)
         printf("    call_qemuaot: %lu\n", *ptr_cnt);
     }
     uint64_t **array_ptr = NULL;
+    helper_func_t *helper_funcs_ptr = qemu_plugin_get_helper_funcs_ptr();
     array_ptr = qemu_plugin_get_counters_helper_default_ptr();
     for (int i = 0; i < HELPER_HASH_N; ++i) {
         if ((*array_ptr)[i]) {
-            printf("    %s: %lu\n", helper_funcs[i].name, (*array_ptr)[i]);
+            printf("D   %s: %lu\n", helper_funcs_ptr[i].name, (*array_ptr)[i]);
         }
     }
     array_ptr = qemu_plugin_get_counters_helper_qemuaot_ptr();
     for (int i = 0; i < HELPER_HASH_N; ++i) {
         if ((*array_ptr)[i]) {
-            printf("    %s: %lu\n", helper_funcs[i].name, (*array_ptr)[i]);
+            printf("Q   %s: %lu\n", helper_funcs_ptr[i].name, (*array_ptr)[i]);
         }
     }
 }

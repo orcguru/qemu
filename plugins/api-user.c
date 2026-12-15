@@ -81,6 +81,15 @@ uint64_t **qemu_plugin_get_counters_helper_qemuaot_ptr(void)
     return &cpu->neg.qemuaot_aux.counters_helper_qemuaot;
 }
 
+#include "tcg/tcg-aot.h"
+extern helper_func_t helper_funcs[];
+
+QEMU_PLUGIN_EXPORT
+helper_func_t *qemu_plugin_get_helper_funcs_ptr(void)
+{
+    return &helper_funcs[0];
+}
+
 /*
  * Virtual Memory queries - these are all NOPs for user-mode which
  * only ever has visibility of virtual addresses.

@@ -25,6 +25,8 @@
 #ifndef TCG_AOT_H
 #define TCG_AOT_H
 
+#include <stdio.h>
+
 typedef struct helper_func {
   const char *name;
   uint64_t addr;

@@ -616,6 +616,10 @@ uint64_t **qemu_plugin_get_counters_helper_default_ptr(void);
 QEMU_PLUGIN_API
 uint64_t **qemu_plugin_get_counters_helper_qemuaot_ptr(void);
 
+#include "tcg/tcg-aot.h"
+QEMU_PLUGIN_API
+helper_func_t *qemu_plugin_get_helper_funcs_ptr(void);
+
 /**
  * qemu_plugin_get_hwaddr() - return handle for memory operation
  * @info: opaque memory info structure

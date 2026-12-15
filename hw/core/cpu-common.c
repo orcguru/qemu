@@ -71,11 +71,13 @@ CPUState *cpu_create(const char *typename)
     }
 #ifdef AOT
     memset(&cpu->neg.qemuaot_aux, 0, sizeof(QEMUAOT_AUX));
-    cpu->neg.qemuaot_aux.counters_helper_default = (uint64_t *)g_malloc0(HELPER_HASH_N * sizeof(uint64_t));
+    cpu->neg.qemuaot_aux.counters_helper_default = (uint64_t *)g_malloc0(HELPER_HASH_N * sizeof(uint64_t) + 8);
     assert(cpu->neg.qemuaot_aux.counters_helper_default);
+    cpu->neg.qemuaot_aux.counters_helper_default = (uint64_t *)(((uint64_t)cpu->neg.qemuaot_aux.counters_helper_default + 7) & ~7);
     memset(cpu->neg.qemuaot_aux.counters_helper_default, 0, HELPER_HASH_N * sizeof(uint64_t));
-    cpu->neg.qemuaot_aux.counters_helper_qemuaot = (uint64_t *)g_malloc0(HELPER_HASH_N * sizeof(uint64_t));
+    cpu->neg.qemuaot_aux.counters_helper_qemuaot = (uint64_t *)g_malloc0(HELPER_HASH_N * sizeof(uint64_t) + 8);
     assert(cpu->neg.qemuaot_aux.counters_helper_qemuaot);
+    cpu->neg.qemuaot_aux.counters_helper_qemuaot = (uint64_t *)(((uint64_t)cpu->neg.qemuaot_aux.counters_helper_qemuaot + 7) & ~7);
     memset(cpu->neg.qemuaot_aux.counters_helper_qemuaot, 0, HELPER_HASH_N * sizeof(uint64_t));
 
 #define SHADOW_STACK_SIZE   ((16 + 2) * qemu_real_host_page_size())
