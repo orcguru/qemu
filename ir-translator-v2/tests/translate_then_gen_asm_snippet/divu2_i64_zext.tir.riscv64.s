@@ -10,7 +10,7 @@
 Fx0:                                    # @Fx0
 # %bb.0:                                # %entry
 	lui	a1, 3
-	addi	a1, a1, -800
+	addi	a1, a1, -848
 	add	a1, s9, a1
 	beqz	s2, .LBB0_2
 # %bb.1:                                # %bb_false
@@ -59,61 +59,60 @@ trampoline_helper_raise_exception:      # @trampoline_helper_raise_exception
 	sd	a7, 48(sp)                      # 8-byte Folded Spill
 	sd	a6, 40(sp)                      # 8-byte Folded Spill
 	lui	a3, 3
-	li	s3, 25
-	addi	t3, a3, -800
-	addi	t4, a3, 64
-	slli	s3, s3, 9
-	sd	s3, 32(sp)                      # 8-byte Folded Spill
+	addi	a4, a3, -848
+	addi	t3, a3, 16
+	addi	t4, a3, 32
 	addi	t5, a3, 80
-	addi	t6, a3, 128
+	addi	t6, a3, 96
 	addi	s1, a3, 144
-	addi	s2, a3, 192
+	addi	s2, a3, 160
 	addi	s3, a3, 208
-	addi	s5, a3, 256
-	addi	s6, a3, 272
-	addi	s7, a3, 320
-	addi	s8, a3, 336
-	addi	s10, a3, 384
-	addi	s11, a3, 400
-	addi	ra, a3, 448
+	addi	s6, a3, 224
+	addi	s7, a3, 272
+	addi	s8, a3, 288
+	addi	s10, a3, 336
+	addi	s11, a3, 352
+	addi	ra, a3, 400
+	addi	a0, a3, 416
+	sd	a0, 32(sp)                      # 8-byte Folded Spill
 	addi	a0, a3, 464
 	sd	a0, 24(sp)                      # 8-byte Folded Spill
-	addi	a0, a3, 528
+	addi	a0, a3, 480
 	sd	a0, 16(sp)                      # 8-byte Folded Spill
-	addi	a0, a3, 576
+	addi	a0, a3, 528
 	sd	a0, 8(sp)                       # 8-byte Folded Spill
-	addi	a0, a3, 592
+	addi	a0, a3, 544
 	sd	a0, 0(sp)                       # 8-byte Folded Spill
-	addi	s4, a3, 640
-	addi	t1, a3, 656
-	addi	t0, a3, 704
-	addi	a7, a3, 720
-	addi	a6, a3, 768
-	addi	a5, a3, 784
-	addi	a4, a3, 832
-	addi	a2, a3, 848
-	addi	a1, a3, 896
-	addi	a0, a3, 912
-	add	a3, s9, t3
-	add	t3, s9, t4
-	add	t4, s9, t5
-	add	t5, s9, t6
-	add	t6, s9, s1
-	add	s1, s9, s2
-	add	s2, s9, s3
-	add	s3, s9, s5
+	addi	s4, a3, 592
+	addi	t1, a3, 608
+	addi	t0, a3, 656
+	addi	a7, a3, 672
+	addi	a6, a3, 720
+	addi	a5, a3, 736
+	addi	a2, a3, 784
+	addi	a1, a3, 800
+	addi	a0, a3, 848
+	addi	a3, a3, 864
+	add	a4, s9, a4
+	add	t3, s9, t3
+	add	t4, s9, t4
+	add	t5, s9, t5
+	add	t6, s9, t6
+	add	s1, s9, s1
+	add	s2, s9, s2
+	add	s3, s9, s3
 	add	s6, s9, s6
 	add	s7, s9, s7
 	add	s8, s9, s8
 	add	s10, s9, s10
 	add	s11, s9, s11
 	add	ra, s9, ra
-	ld	s5, 24(sp)                      # 8-byte Folded Reload
-	add	s5, s9, s5
-	sd	s5, 24(sp)                      # 8-byte Folded Spill
 	ld	s5, 32(sp)                      # 8-byte Folded Reload
 	add	s5, s9, s5
 	sd	s5, 32(sp)                      # 8-byte Folded Spill
+	ld	s5, 24(sp)                      # 8-byte Folded Reload
+	add	s5, s9, s5
+	sd	s5, 24(sp)                      # 8-byte Folded Spill
 	ld	s5, 16(sp)                      # 8-byte Folded Reload
 	add	s5, s9, s5
 	sd	s5, 16(sp)                      # 8-byte Folded Spill
@@ -128,42 +127,42 @@ trampoline_helper_raise_exception:      # @trampoline_helper_raise_exception
 	add	a7, s9, a7
 	add	a6, s9, a6
 	add	a5, s9, a5
-	add	a4, s9, a4
 	add	a2, s9, a2
 	add	a1, s9, a1
 	add	a0, s9, a0
+	add	a3, s9, a3
 	ld	s9, 40(sp)                      # 8-byte Folded Reload
-	sd	s9, 0(a3)
+	sd	s9, 0(a4)
 	ld	s9, 48(sp)                      # 8-byte Folded Reload
-	sd	s9, 8(a3)
+	sd	s9, 8(a4)
 	ld	s9, 56(sp)                      # 8-byte Folded Reload
-	sd	s9, 16(a3)
+	sd	s9, 16(a4)
 	ld	s9, 64(sp)                      # 8-byte Folded Reload
-	sd	s9, 24(a3)
+	sd	s9, 24(a4)
 	ld	s9, 72(sp)                      # 8-byte Folded Reload
-	sd	s9, 32(a3)
+	sd	s9, 32(a4)
 	ld	s9, 80(sp)                      # 8-byte Folded Reload
-	sd	s9, 40(a3)
+	sd	s9, 40(a4)
 	ld	s9, 88(sp)                      # 8-byte Folded Reload
-	sd	s9, 48(a3)
+	sd	s9, 48(a4)
 	ld	s9, 96(sp)                      # 8-byte Folded Reload
-	sd	s9, 56(a3)
+	sd	s9, 56(a4)
 	ld	s9, 104(sp)                     # 8-byte Folded Reload
-	sd	s9, 64(a3)
+	sd	s9, 64(a4)
 	ld	s9, 112(sp)                     # 8-byte Folded Reload
-	sd	s9, 72(a3)
+	sd	s9, 72(a4)
 	ld	s9, 120(sp)                     # 8-byte Folded Reload
-	sd	s9, 80(a3)
+	sd	s9, 80(a4)
 	ld	s9, 128(sp)                     # 8-byte Folded Reload
-	sd	s9, 88(a3)
+	sd	s9, 88(a4)
 	ld	s9, 152(sp)                     # 8-byte Folded Reload
-	sd	s9, 128(a3)
+	sd	s9, 128(a4)
 	ld	s9, 136(sp)                     # 8-byte Folded Reload
-	sd	s9, 144(a3)
+	sd	s9, 144(a4)
 	ld	s9, 144(sp)                     # 8-byte Folded Reload
-	sd	s9, 152(a3)
+	sd	s9, 152(a4)
 	ld	s9, 160(sp)                     # 8-byte Folded Reload
-	sw	s9, 168(a3)
+	sw	s9, 168(a4)
 	vsetivli	zero, 2, e64, m1, ta, ma
 	vse64.v	v0, (t3)
 	vse64.v	v1, (t4)
@@ -173,21 +172,21 @@ trampoline_helper_raise_exception:      # @trampoline_helper_raise_exception
 	vse64.v	v5, (s2)
 	vse64.v	v6, (s3)
 	ld	t3, 168(sp)                     # 8-byte Folded Reload
-	sd	t3, 96(a3)
+	sd	t3, 96(a4)
 	ld	t3, 176(sp)                     # 8-byte Folded Reload
-	sd	t3, 104(a3)
+	sd	t3, 104(a4)
 	ld	t3, 184(sp)                     # 8-byte Folded Reload
-	sd	t3, 112(a3)
-	sd	gp, 120(a3)
+	sd	t3, 112(a4)
+	sd	gp, 120(a4)
 	vse64.v	v7, (s6)
 	vse64.v	v8, (s7)
 	vse64.v	v9, (s8)
 	vse64.v	v10, (s10)
 	vse64.v	v11, (s11)
 	vse64.v	v12, (ra)
-	ld	t3, 24(sp)                      # 8-byte Folded Reload
-	vse64.v	v13, (t3)
 	ld	t3, 32(sp)                      # 8-byte Folded Reload
+	vse64.v	v13, (t3)
+	ld	t3, 24(sp)                      # 8-byte Folded Reload
 	vse64.v	v14, (t3)
 	ld	t3, 16(sp)                      # 8-byte Folded Reload
 	vse64.v	v15, (t3)
@@ -200,18 +199,18 @@ trampoline_helper_raise_exception:      # @trampoline_helper_raise_exception
 	vse64.v	v21, (a7)
 	vse64.v	v22, (a6)
 	vse64.v	v23, (a5)
-	vse64.v	v24, (a4)
-	vse64.v	v25, (a2)
-	vse64.v	v26, (a1)
-	vse64.v	v27, (a0)
+	vse64.v	v24, (a2)
+	vse64.v	v25, (a1)
+	vse64.v	v26, (a0)
+	vse64.v	v27, (a3)
 	#APP
-	mv	t2, a3
+	mv	t2, a4
 	#NO_APP
 	ld	a0, 192(sp)                     # 8-byte Folded Reload
 	ld	a1, 200(sp)                     # 8-byte Folded Reload
-	sd	sp, -64(t2)
-	ld	sp, -56(t2)
-	ld	tp, -80(t2)
+	sd	sp, -32(t2)
+	ld	sp, -24(t2)
+	ld	tp, -16(t2)
 	sd	t2, -8(sp)
 	addi	sp, sp, -16
 	tail	helper_raise_exception
