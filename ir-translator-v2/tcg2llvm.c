@@ -11,6 +11,8 @@
 #include "operand_static_types.h"
 #include "i386_cpu.h"
 #include "mapper_call_debug.h"
+#include "qemu_cpu_sizes.h"
+#include "helper_hash.h"
 
 typedef LLVMValueRef (*LLVM_BIN_API)(LLVMBuilderRef B, LLVMValueRef LHS, LLVMValueRef RHS, const char *Name);
 typedef LLVMValueRef (*LLVM_EXT_API)(LLVMBuilderRef B, LLVMValueRef Val, LLVMTypeRef DestTy, const char *Name);
@@ -992,6 +994,17 @@ void translate_call_default(LLVMBuilderRef builder, LLVMValueRef F, FuncInstrLis
             }
             call_args[arg_cnt++] = arg;
         }
+    }
+    if (get_counter_setting()) {
+        LLVMValueRef counters_helper_default_off = LLVMConstInt(LLVMInt64Type(), (QEMU_OFFSETOF_ENV_IN_ARCHCPU - DISTANCE_FROM_COUNTERS_HELPER_DEFAULT_TO_ENV), 0);
+        LLVMValueRef counters_helper_default = LLVMBuildGEP2(builder, LLVMInt8Type(), LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT)), &counters_helper_default_off, 1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "counters_helper_default"));
+        LLVMValueRef counters_helper_default_ptr_val = build_load_with_alignment(builder, get_llvm_type(LLVMInt64), counters_helper_default, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "counters_helper_default_ptr_val"), 8, CPU_TAG);
+        LLVMValueRef counters_helper_default_ptr = LLVMBuildIntToPtr(builder, counters_helper_default_ptr_val, LLVMPointerType(get_llvm_type(LLVMInt64), 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "counters_helper_default_ptr"));
+        LLVMValueRef helper_counter_idx = LLVMConstInt(LLVMInt64Type(), helper_name_hash(h == helper_memset ? "memset" : helper_str[h]), 0);
+        LLVMValueRef helper_counter = LLVMBuildGEP2(builder, get_llvm_type(LLVMInt64), counters_helper_default_ptr, &helper_counter_idx, 1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "counters_helper_default"));
+        LLVMValueRef helper_counter_val = build_load_with_alignment(builder, get_llvm_type(LLVMInt64), helper_counter, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val"), 8, CPU_TAG);
+        helper_counter_val = LLVMBuildAdd(builder, helper_counter_val, LLVMConstInt(LLVMInt64Type(), 1, 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "add"));
+        build_store_with_alignment(builder, helper_counter_val, helper_counter, 8, CPU_TAG);
     }
     setup_env_for_stack_switch(builder, stack, prefix);
     LLVMValueRef call_inst = BUILD_CALL2(builder, LLVMGlobalGetValueType(TF), TF, call_args, arg_cnt, u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? assemble_name_2(&var_name[0], sizeof(var_name), prefix, "cr") : "");

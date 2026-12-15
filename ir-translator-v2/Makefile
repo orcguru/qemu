@@ -1433,8 +1433,10 @@ test-asm-update: $(TCG_MAPPER)
 #     cp     tests/helper/example tests/helper/out/scratch/<name>
 #     ./tools/elf_add_maps tests/helper/out/scratch/<name>/example.aot.pre \
 #         -o tests/helper/out/scratch/<name>/example.aot
-#     qemu-x86_64 -d aot -D tests/helper/out/scratch/<name>/aot.log \
-#                          tests/helper/out/scratch/<name>/example
+#     stdbuf -o 0 -e 0 \
+#         qemu-x86_64 -d aot -D tests/helper/out/scratch/<name>/aot.log \
+#         -plugin <qemu-x86_64 folder>/contrib/plugins/libdump_cpustate.so \
+#         tests/helper/out/scratch/<name>/example
 #
 # The scratch directory is PER CASE, not one shared scratch/.  That is exactly
 # what makes concurrency safe: each case owns its .tir, example, example.aot
@@ -1449,11 +1451,27 @@ test-asm-update: $(TCG_MAPPER)
 # NOTES:
 #   * tcg_mapper is invoked WITHOUT -d here (unlike suites 2 and 3); the
 #     $(MAPPER_FLAGS) variable is deliberately NOT used by this suite.
-#   * tcg_mapper is invoked with NO per-case flags: the env-reg pattern set and
-#     the per-case override machinery were removed as no longer needed.
+#   * tcg_mapper is invoked with -c BY DEFAULT (HELPER_MAPPER_FLAGS ?= -c).
+#     Override with HELPER_MAPPER_FLAGS= to drop it, or set any other flags.
+#     There are NO per-case flags: the env-reg pattern set and the per-case
+#     override machinery were removed as no longer needed.
 #   * STRESS_EXCEPTION=1 (or =on/yes/true) appends --stress-exception=on to
-#     EVERY case's tcg_mapper command.  It is the only optional mapper flag in
-#     this suite and is off by default.  See the variable block below.
+#     EVERY case's tcg_mapper command, after HELPER_MAPPER_FLAGS.  It is off by
+#     default.  See the variable block below.
+#   * qemu-x86_64 now loads its own CPU-state dump plugin: -plugin
+#     <qemu-x86_64 folder>/contrib/plugins/libdump_cpustate.so.  The folder is
+#     derived from $(HELPER_QEMU), so overriding HELPER_QEMU=... picks the
+#     plugin from that same QEMU tree.  Override HELPER_QEMU_PLUGIN= to point
+#     elsewhere, or set it empty to disable -plugin entirely.  The .so is also
+#     checked by the prerequisite scan.  See the variable block below.
+#   * qemu-x86_64 is launched through `stdbuf -o 0 -e 0` so its stdout and
+#     stderr are unbuffered.  When redirected to files glibc buffers stdio, and
+#     a guest that dies abruptly (e.g. the SIGFPE exception scenarios) can take
+#     unflushed messages with it - the STDERR:/qemu: expectations and the
+#     <name>.qemu.err / .qemu.out captures would then miss them.  Set
+#     HELPER_QEMU_STDBUF= to disable, or replace it with another wrapper.  If
+#     stdbuf is not on PATH the case runs without it (with a note) instead of
+#     failing.  See the variable block below.
 #   * Cases run IN PARALLEL.  `test-helper` fans them out through a recursive
 #     `make -j$(HELPER_JOBS)`, with one phony goal per .tir.  HELPER_JOBS
 #     defaults to min(nproc, 8) because each case launches a full qemu-user
@@ -1552,6 +1570,10 @@ test-asm-update: $(TCG_MAPPER)
 #   make test-helper ONLY=punpckhbw        # subset (substring of case name)
 #   make test-helper TEST_ARCH=riscv64     # same steps, just for the record
 #   make test-helper HELPER_QEMU=/path/to/qemu-x86_64
+#                                                 # plugin taken from that folder
+#   make test-helper HELPER_QEMU_PLUGIN=/path/to/libdump_cpustate.so
+#   make test-helper HELPER_QEMU_PLUGIN=           # disable -plugin
+#   make test-helper HELPER_QEMU_STDBUF=           # disable unbuffered stdio
 #   make test-helper HELPER_ELF_ADD_MAPS=/path/to/elf_add_maps
 #   make test-helper HELPER_QEMU_STRICT=1  # fail on non-zero qemu exit code
 #   make test-helper ONLY=helper_vpgather            # just one family
@@ -1559,6 +1581,8 @@ test-asm-update: $(TCG_MAPPER)
 #   make test-helper HELPER_JOBS=1                  # serial (debugging)
 #   make -j8 test-helper                           # outer jobserver also works
 #   make test-helper STRESS_EXCEPTION=1            # add --stress-exception=on
+#   make test-helper HELPER_MAPPER_FLAGS=           # drop the default -c
+#   make test-helper HELPER_MAPPER_FLAGS='-c -v'    # add more mapper flags
 #   make test STRESS_EXCEPTION=on                  # propagates through test-san
 #                                                 # and coverage too
 #   make test-helper ONLY=helper_div_by_zero       # a STDERR:-only scenario
@@ -1593,6 +1617,35 @@ HELPER_LINK_OBJ      ?= ./scripts/native_link_obj.pl
 HELPER_ELF_ADD_MAPS  ?= ./tools/elf_add_maps
 HELPER_QEMU          ?= /home/felix/Build/qemu/qemu-x86_64
 
+# --- qemu -plugin argument ---------------------------------------------------
+# QEMU's libdump_cpustate.so lives under the QEMU binary's own folder:
+#   <qemu-x86_64 folder>/contrib/plugins/libdump_cpustate.so
+# Derive that folder from HELPER_QEMU so overriding the binary automatically
+# selects the plugin from the same QEMU build.  `$(dir ...)` keeps a trailing
+# slash, and `$(patsubst %/,%,...)` strips it; a bare `qemu-x86_64` (PATH
+# lookup) resolves to `.` rather than an empty string.
+HELPER_QEMU_DIR      := $(patsubst %/,%,$(dir $(HELPER_QEMU)))
+HELPER_QEMU_PLUGIN   ?= $(HELPER_QEMU_DIR)/contrib/plugins/libdump_cpustate.so
+#
+# HELPER_QEMU_PLUGIN is an ordinary make variable, so a command-line assignment
+# is inherited by the recursive per-case make (and test-san / coverage).
+# Set it to a different .so to override, or to empty to run without -plugin:
+#   make test-helper HELPER_QEMU_PLUGIN=
+#   make test-helper HELPER_QEMU_PLUGIN=/some/where/libdump_cpustate.so
+
+# --- unbuffered stdio wrapper for qemu ---------------------------------------
+# The QEMU process (and its -plugin) may vanish abruptly on an exception, so
+# any message still sitting in a stdio buffer would never reach
+# <name>.qemu.err / <name>.qemu.out - and therefore never reach <name>.qemu.all,
+# which is what STDERR:/qemu: expectations are matched against.  stdbuf execs
+# the command, so the guest exit status is still propagated to qrc unchanged.
+#
+# This is an ordinary make variable, so a command-line assignment is inherited
+# by the recursive per-case make (and test-san / coverage):
+#   make test-helper HELPER_QEMU_STDBUF=                    # disable
+#   make test-helper 'HELPER_QEMU_STDBUF=stdbuf -o L -e L'  # line buffered
+HELPER_QEMU_STDBUF   ?= stdbuf -o 0 -e 0
+
 # Input/output of the AOT image step, relative to the scratch directory.
 HELPER_AOT_PRE       ?= example.aot.pre
 HELPER_AOT_IMAGE     ?= example.aot
@@ -1606,16 +1659,25 @@ HELPER_AOT_IMAGE     ?= example.aot
 HELPER_QEMU_STRICT ?= 0
 
 # --- tcg_mapper invocation ----------------------------------------------------
-# This suite invokes tcg_mapper with NO per-case flags.  The env-register
-# pattern set, the per-case override machinery and their old aliases were
-# removed as no longer needed.  The only optional mapper flag is the global
-# STRESS_EXCEPTION switch below.  NOTE: this suite never uses $(MAPPER_FLAGS)
-# (-d); that belongs to suites 2 and 3.
+# -c is passed to tcg_mapper on EVERY case in this suite by default.  It is a
+# normal make variable, so it can be overridden from the command line or the
+# environment (and is inherited by the recursive per-case make / test-san /
+# coverage without extra plumbing):
+#
+#   make test-helper                              # -c
+#   make test-helper HELPER_MAPPER_FLAGS=          # no flags at all
+#   make test-helper HELPER_MAPPER_FLAGS='-c -v'   # -c plus your own flags
+#
+# There are NO per-case flags: the env-register pattern set, the per-case
+# override machinery and their old aliases were removed as no longer needed.
+# The global STRESS_EXCEPTION switch below can append one more flag.
+# NOTE: this suite never uses $(MAPPER_FLAGS) (-d); that belongs to suites 2/3.
+HELPER_MAPPER_FLAGS ?= -c
 
 # --- global --stress-exception switch -----------------------------------------
-# When enabled, EVERY case in this suite gets --stress-exception=on on its
-# tcg_mapper command line.  OFF by default, so the generated command is
-# byte-for-byte unchanged unless you ask for it.
+# When enabled, EVERY case in this suite gets --stress-exception=on appended
+# after HELPER_MAPPER_FLAGS on its tcg_mapper command line.  OFF by default,
+# so the command stays exactly as HELPER_MAPPER_FLAGS specifies it.
 #
 #   make test-helper STRESS_EXCEPTION=1      # recommended
 #   make test-helper STRESS_EXCEPTION=on     # also accepted (yes/true too)
@@ -1724,7 +1786,7 @@ $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
 		echo "FAIL: $$tir (could not stage .tir into scratch)"; \
 		exit 0; \
 	fi; \
-	extra_mapper="$(STRESS_EXCEPTION_FLAG)"; \
+	extra_mapper="$(strip $(HELPER_MAPPER_FLAGS) $(STRESS_EXCEPTION_FLAG))"; \
 	if [ -n "$$extra_mapper" ]; then \
 		echo "    tcg_mapper extra flags: $$extra_mapper"; \
 	fi; \
@@ -1760,8 +1822,15 @@ $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
 		exit 0; \
 	fi; \
 	log="$$scratch/aot.log"; \
+	qemu_plugin="$(HELPER_QEMU_PLUGIN)"; \
+	if [ -n "$$qemu_plugin" ]; then qemu_plugin_args="-plugin $$qemu_plugin"; else qemu_plugin_args=""; fi; \
+	qemu_prefix="$(HELPER_QEMU_STDBUF)"; \
+	if [ -n "$$qemu_prefix" ] && ! command -v stdbuf >/dev/null 2>&1; then \
+		echo "       note: stdbuf not found; running qemu with default buffering"; \
+		qemu_prefix=""; \
+	fi; \
 	qrc=0; \
-	$(HELPER_QEMU) -d aot -D "$$log" "$$scratch/example" > "$(HELPER_OUT)/$$name.qemu.out" 2> "$(HELPER_OUT)/$$name.qemu.err" || qrc=$$?; \
+	$$qemu_prefix $(HELPER_QEMU) -d aot -D "$$log" $$qemu_plugin_args "$$scratch/example" > "$(HELPER_OUT)/$$name.qemu.out" 2> "$(HELPER_OUT)/$$name.qemu.err" || qrc=$$?; \
 	echo "$$qrc" > "$(HELPER_OUT)/$$name.qemu.exitcode"; \
 	if [ "$$qrc" -ne 0 ] && [ "$(HELPER_QEMU_STRICT)" = 1 ]; then \
 		echo "FAIL: $$tir (qemu-x86_64 exited $$qrc - see $(HELPER_OUT)/$$name.qemu.err)"; \
@@ -1893,9 +1962,12 @@ test-helper: $(TCG_MAPPER)
 	for p in "$(HELPER_EXAMPLE)" "$(HELPER_LINK_OBJ)" "$(HELPER_ELF_ADD_MAPS)" "$(HELPER_QEMU)"; do \
 		[ -e "$$p" ] || missing="$$missing $$p"; \
 	done; \
+	if [ -n "$(HELPER_QEMU_PLUGIN)" ] && [ ! -e "$(HELPER_QEMU_PLUGIN)" ]; then \
+		missing="$$missing $(HELPER_QEMU_PLUGIN)"; \
+	fi; \
 	if [ -n "$$missing" ]; then \
 		echo "SKIP: tests/helper - missing prerequisite(s):$$missing"; \
-		echo "      override with HELPER_EXAMPLE= HELPER_LINK_OBJ= HELPER_ELF_ADD_MAPS= HELPER_QEMU="; \
+		echo "      override with HELPER_EXAMPLE= HELPER_LINK_OBJ= HELPER_ELF_ADD_MAPS= HELPER_QEMU= HELPER_QEMU_PLUGIN="; \
 		exit 0; \
 	fi; \
 	rm -rf "$(HELPER_SCRATCH)"; \
@@ -1923,6 +1995,9 @@ test-helper: $(TCG_MAPPER)
 	echo "elf_add_maps          : $(HELPER_ELF_ADD_MAPS)"; \
 	echo "aot image             : $(HELPER_AOT_PRE) -> $(HELPER_AOT_IMAGE)"; \
 	echo "qemu                  : $(HELPER_QEMU)"; \
+	echo "qemu plugin           : $(if $(strip $(HELPER_QEMU_PLUGIN)),$(HELPER_QEMU_PLUGIN),(none))"; \
+	echo "stdio wrapper         : $(if $(strip $(HELPER_QEMU_STDBUF)),$(HELPER_QEMU_STDBUF),(none))"; \
+	echo "mapper flags         : $(if $(strip $(HELPER_MAPPER_FLAGS)),$(strip $(HELPER_MAPPER_FLAGS)),(none))"; \
 	echo "stress exception     : $(if $(STRESS_EXCEPTION_FLAG),$(STRESS_EXCEPTION_FLAG),off)"; \
 	echo "parallel jobs         : $$jobs_disp (HELPER_JOBS=1 to serialise)"; \
 	echo "==================================================================="; \

@@ -64,6 +64,8 @@ int g_dump_ir = 0;
 static int g_qemu_aot_env_reg_aot = 0;
 /* Set by '--stress-exception': add -DSTRESS_EXCEPTION to helper-template clang */
 static int g_stress_exception = 0;   /* default: disabled */
+/* Set by '-c' / '--counter': add -DHELPER_COUNTERS to helper-template clang */
+static int g_counter = 0;     /* default: disabled */
 LLVMTargetMachineRef g_target_machine = NULL;
 LLVMModuleRef g_module = NULL;
 LLVMBuilderRef g_builder = NULL;
@@ -263,6 +265,47 @@ static int set_stress_exception(const char *arg) {
     }
     fprintf(stderr, "Error: --stress-exception expects on/off (got '%s')\n", arg);
     return -1;
+}
+
+/*
+ * The single counter option (-c / --counter) compiles helper templates with
+ * HELPER_COUNTERS: each generated helper increments the counter slot at
+ * (CPUArchState - 88) on entry.  Returns an empty string unless the option was
+ * given, so the emitted clang command stays byte-identical in the default
+ * build.  HELPER_COUNTERS is the template-side macro name and must not be
+ * renamed here.
+ */
+#define COUNTER_CLANG_FLAG " -DHELPER_COUNTERS"
+
+static const char *counter_clang_flags(void) {
+    return g_counter ? COUNTER_CLANG_FLAG : "";
+}
+
+/* Parse '-c' (no argument) or '--counter[=on|off]'.  0 on success, -1 on error. */
+static int set_counter(const char *arg) {
+    /* Plain '-c' / '--counter' (no argument) means enable. */
+    if (!arg || !*arg) {
+        g_counter = 1;
+        return 0;
+    }
+    if (!g_ascii_strcasecmp(arg, "1") || !g_ascii_strcasecmp(arg, "on") ||
+        !g_ascii_strcasecmp(arg, "true") || !g_ascii_strcasecmp(arg, "yes") ||
+        !g_ascii_strcasecmp(arg, "enable")) {
+        g_counter = 1;
+        return 0;
+    }
+    if (!g_ascii_strcasecmp(arg, "0") || !g_ascii_strcasecmp(arg, "off") ||
+        !g_ascii_strcasecmp(arg, "false") || !g_ascii_strcasecmp(arg, "no") ||
+        !g_ascii_strcasecmp(arg, "disable")) {
+        g_counter = 0;
+        return 0;
+    }
+    fprintf(stderr, "Error: --counter expects on/off (got '%s')\n", arg);
+    return -1;
+}
+
+int get_counter_setting(void) {
+    return g_counter;
 }
 
 static inline void tbaa_tag(LLVMValueRef inst, const TBAA *t, TagType tag_ty) {
@@ -886,10 +929,10 @@ LLVMValueRef get_or_add_helper_with_qemuaot_cc(HelperType h, const UnifiedInstr 
         const char *clang_cmd_head = (g_target_arch == TARGET_ARCH_RISCV64)
             ? "clang -ftls-model=initial-exec -fno-math-errno -Wno-incompatible-function-pointer-types -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -c --target=riscv64-unknown-linux-gnu -march=rv64imafdv -fPIC -O2 -emit-llvm"
             : "clang -ftls-model=initial-exec -fno-math-errno -mno-outline-atomics -Wno-incompatible-function-pointer-types -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -c --target=aarch64-unknown-linux-gnu -mcpu=apple-m2 -fPIC -O2 -emit-llvm";
-        int cmd_sz = strlen(clang_cmd_head) + strlen(stress_exception_clang_flags()) + strlen(XMM_PARAM_DECLARE_COMMON) + strlen(XMM_PARAM_LIST) + 8 * 12 /* -DVEC/XY */ + strlen(g_output_path) + strlen(g_template_path) + strlen(dump_helper_buf) * 2 + strlen(dump_macro_buf) + 256 /*misc*/;
+        int cmd_sz = strlen(clang_cmd_head) + strlen(stress_exception_clang_flags()) + strlen(counter_clang_flags()) + strlen(XMM_PARAM_DECLARE_COMMON) + strlen(XMM_PARAM_LIST) + 8 * 12 /* -DVEC/XY */ + strlen(g_output_path) + strlen(g_template_path) + strlen(dump_helper_buf) * 2 + strlen(dump_macro_buf) + 256 /*misc*/;
         char *clang_cmd = (char *)malloc(cmd_sz);
-        /* stress_exception_clang_flags() expands to "" by default (option disabled). */
-        snprintf(clang_cmd, cmd_sz, "%s%s -DXMM_PARAM_DECLARE_COMMON=\"%s\" -DXMM_PARAM_LIST=\"%s\" -DHELPER_NAME=%s %s %s/helper_templates/%s.c -o %s/%s.bc", clang_cmd_head, stress_exception_clang_flags(), XMM_PARAM_DECLARE_COMMON, XMM_PARAM_LIST, &dump_helper_buf[0], &dump_macro_buf[0], g_template_path, helper_str[h], g_output_path, &dump_helper_buf[0]);
+        /* Both extra-flag accessors expand to "" by default (options disabled). */
+        snprintf(clang_cmd, cmd_sz, "%s%s%s -DXMM_PARAM_DECLARE_COMMON=\"%s\" -DXMM_PARAM_LIST=\"%s\" -DHELPER_NAME=%s %s %s/helper_templates/%s.c -o %s/%s.bc", clang_cmd_head, stress_exception_clang_flags(), counter_clang_flags(), XMM_PARAM_DECLARE_COMMON, XMM_PARAM_LIST, &dump_helper_buf[0], &dump_macro_buf[0], g_template_path, helper_str[h], g_output_path, &dump_helper_buf[0]);
         if (system(clang_cmd)) {
             fprintf(stderr, "Command failed:\n%s\n", clang_cmd);
             free(clang_cmd);
@@ -1172,8 +1215,12 @@ int handle_func(TcgContext *ctx, int is_external) {
 
 void print_usage(const char *progname) {
     fprintf(stderr,
-            "Usage: %s [-d] [-t <arch>] [-v <kind>] "
+            "Usage: %s [-c] [-d] [-t <arch>] [-v <kind>] "
             "[--qemu-aot-env-reg=aot] [--stress-exception] [-h] <input.tir>\n", progname);
+    fprintf(stderr, "  -c    Enable counter: adds -DHELPER_COUNTERS to the clang\n");
+    fprintf(stderr, "        command for helper templates.  Default: disabled.\n");
+    fprintf(stderr, "        Currently: %s.\n",
+            g_counter ? "enabled" : "disabled");
     fprintf(stderr, "  -d    Dump the mapped LLVM-IR module to stdout and exit without\n");
     fprintf(stderr, "        kicking off compilation (no passes, no object file)\n");
     fprintf(stderr, "  -t <arch>\n");
@@ -1197,6 +1244,8 @@ void print_usage(const char *progname) {
     fprintf(stderr, "        adds -DSTRESS_EXCEPTION to the clang command.  Default: disabled.\n");
     fprintf(stderr, "        Currently: %s.\n",
             g_stress_exception ? "enabled" : "disabled");
+    fprintf(stderr, "  --counter[=on|off]\n");
+    fprintf(stderr, "        Long form of -c; '=off' explicitly disables the counter.\n");
     fprintf(stderr, "  -h    Print this help message\n");
 }
 
@@ -1424,11 +1473,13 @@ int main(int argc, char *argv[]) {
     enum {
         OPT_QEMU_AOT_ENV_REG = 1000,
         OPT_STRESS_EXCEPTION,
+        OPT_COUNTER,
     };
     static const struct option long_options[] = {
         {"qemu-aot-env-reg", required_argument, NULL, OPT_QEMU_AOT_ENV_REG},
         {"stress-exception", optional_argument, NULL, OPT_STRESS_EXCEPTION},
         {"stress_exception", optional_argument, NULL, OPT_STRESS_EXCEPTION},
+        {"counter",          optional_argument, NULL, OPT_COUNTER},
         {"help",             no_argument,       NULL, 'h'},
         {NULL,               0,                 NULL, 0}
     };
@@ -1437,8 +1488,16 @@ int main(int argc, char *argv[]) {
         rc = -1;
         goto exit;
     }
-    while ((opt = getopt_long(argc, argv, "dht:v:", long_options, &long_index)) != -1) {
+    while ((opt = getopt_long(argc, argv, "cdht:v:", long_options, &long_index)) != -1) {
         switch (opt) {
+            case 'c':
+                /* Enable counter (-DHELPER_COUNTERS) */
+                if (set_counter(NULL) != 0) {
+                    print_usage(argv[0]);
+                    rc = -1;
+                    goto exit;
+                }
+                break;
             case 'd':
                 /* Dump the mapped LLVM-IR module, skip compilation */
                 g_dump_ir = 1;
@@ -1470,6 +1529,14 @@ int main(int argc, char *argv[]) {
             case OPT_STRESS_EXCEPTION:
                 /* --stress-exception[=on|off] */
                 if (set_stress_exception(optarg) != 0) {
+                    print_usage(argv[0]);
+                    rc = -1;
+                    goto exit;
+                }
+                break;
+            case OPT_COUNTER:
+                /* --counter[=on|off] */
+                if (set_counter(optarg) != 0) {
                     print_usage(argv[0]);
                     rc = -1;
                     goto exit;
@@ -1536,6 +1603,10 @@ int main(int argc, char *argv[]) {
     if (g_stress_exception) {
         fprintf(stderr, "mapper: STRESS_EXCEPTION enabled; helper templates will be "
                         "compiled with -DSTRESS_EXCEPTION\n");
+    }
+    if (g_counter) {
+        fprintf(stderr, "mapper: counter enabled; helper templates will be "
+                        "compiled with -DHELPER_COUNTERS\n");
     }
 
     // Initialize LLVM target machine
