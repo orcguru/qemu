@@ -728,12 +728,16 @@ const bool helper_runtime_does_not_return[HELPER_MAX] = {
     [helper_raise_interrupt] = true,
     [helper_raise_exception] = true,
     [helper_jmp_ind] = true,
-    // FIXME: do check how to emulate below helpers if required
     [helper_icebp] = true,
     [helper_iret_ind] = true,
+    [helper_pause] = true,
+    [helper_exit_atomic] = true,
+    [helper_rdpmc] = true,
+    [helper_single_step] = true,
+    // FIXME: address below two helpers by an attempt to
+    // lookup_tb_ptr and then goto_ptr
     [helper_ljmp_protected] = true,
     [helper_lret_protected] = true,
-    [helper_pause] = true,
 };
 
 const uint64_t envvar_offsets[ENVVAR_MAX] = {
