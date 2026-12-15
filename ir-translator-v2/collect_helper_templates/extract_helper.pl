@@ -1185,6 +1185,17 @@ sub helper_counter_block
   return $blk;
 }
 
+# NOSPLIT helpers (between NOSPLIT_BEGIN / NOSPLIT_END in tcg_ast.h) get the
+# counter bump at function entry instead, because they return directly and
+# their normal-return emission (if any) is not the counting point we want.
+# Guard the return sites so a NOSPLIT helper can never be counted twice.
+sub helper_counter_block_at_return
+{
+  my ($func_ptr) = @_;
+  return "" if exists $nosplit_helpers{$func_ptr->{'NAME'}};
+  return &helper_counter_block($func_ptr);
+}
+
 my %VecCodeToCType = (
   "VecQ" => "v2ulong",
   "VecL" => "v4uint",
@@ -3699,7 +3710,7 @@ sub get_statements
             if ($epilog ne "") {
               $body = $body."{\n$epilog\n";
             }
-            $body = $body.&helper_counter_block($func_ptr);
+            $body = $body.&helper_counter_block_at_return($func_ptr);
             $body = $body."return ((FUNC_NORMAL_RET)normal_return)(";
             foreach my $p (@qemuaot_gp_params) {
               $body = $body."$p, ";
@@ -3721,7 +3732,7 @@ sub get_statements
             if ($epilog ne "") {
               $body = $body."{\n$epilog\n";
             }
-            $body = $body.&helper_counter_block($func_ptr);
+            $body = $body.&helper_counter_block_at_return($func_ptr);
             $body = $body."return ((FUNC_NORMAL_RET)normal_return)(";
             foreach my $p (@qemuaot_gp_params) {
               $body = $body."$p, ";
@@ -3748,7 +3759,7 @@ sub get_statements
               if ($epilog ne "") {
                 $body = $body."{\n$epilog\n";
               }
-              $body = $body.&helper_counter_block($func_ptr);
+              $body = $body.&helper_counter_block_at_return($func_ptr);
               $body = $body."return ((FUNC_NORMAL_RET)normal_return)(";
               foreach my $p (@qemuaot_gp_params) {
                 $body = $body."$p, ";
@@ -3776,7 +3787,7 @@ sub get_statements
               if ($epilog ne "") {
                 $body = $body."{\n$epilog\n";
               }
-              $body = $body.&helper_counter_block($func_ptr);
+              $body = $body.&helper_counter_block_at_return($func_ptr);
               $body = $body."return ((FUNC_NORMAL_RET)normal_return)(";
               foreach my $p (@qemuaot_gp_params) {
                 $body = $body."$p, ";
@@ -3882,9 +3893,21 @@ sub get_func_body
   } else {
     $body = "{\n";
   }
-  # HELPER_COUNTERS is now emitted by helper_counter_block() right before
-  # each "return ((FUNC_NORMAL_RET)normal_return)" statement, so that only
-  # the normal path bumps the counter (exception paths are not counted).
+  # NOSPLIT helpers return directly rather than tail-calling normal_return, so
+  # there is no normal-return site to attach the counter block to.  Put it at
+  # the beginning of entry for the root HELPER_NAME instead.  The
+  # $exception_exit gate makes sure callees replicated into this helper's
+  # generated file are not touched (their NAME is not a NOSPLIT helper name
+  # anyway), and helper_counter_block_at_return() suppresses the return sites
+  # so the counter cannot be bumped twice.
+  if (exists $nosplit_helpers{$func_ptr->{'NAME'}}
+      and $func_ptr->{'NAME'} eq $exception_exit) {
+    $body = $body.&helper_counter_block($func_ptr);
+  }
+  # HELPER_COUNTERS is emitted by helper_counter_block_at_return() right before
+  # each "return ((FUNC_NORMAL_RET)normal_return)" statement for non-NOSPLIT
+  # helpers, so that only the normal path bumps the counter (exception paths
+  # are not counted).
   # Peephole for *_ymm helpers: a 256-bit unit (d/v/s as v4ulong) is only an
   # emulation layer for helpers that operate on the whole 256-bit vector.
   # Decide per unit, not all-or-nothing: a helper may read v/s as 256-bit
@@ -3928,7 +3951,7 @@ sub get_func_body
     if ($epilog ne "") {
       $normal_logic = $normal_logic."{\n$epilog\n";
     }
-    $normal_logic = $normal_logic.&helper_counter_block($func_ptr);
+    $normal_logic = $normal_logic.&helper_counter_block_at_return($func_ptr);
     $normal_logic = $normal_logic."return ((FUNC_NORMAL_RET)normal_return)(";
     foreach my $p (@qemuaot_gp_params) {
       $normal_logic = $normal_logic."$p, ";
