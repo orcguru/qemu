@@ -3,15 +3,14 @@ use strict;
 use warnings;
 use File::Basename;
 
-if ($#ARGV < 3) {
-    print "Usage: ./script <tcg-ir> <with-dump-registers or not-:0> <with-instr-stats or not-:0> <ALL_EXTERNAL or output from collect_external_func_from_qemu_legacy_log.pl> <optional: [idx] to do function split>\n";
+if ($#ARGV < 2) {
+    print "Usage: ./script <tcg-ir> <with-dump-registers or not-:0> <ALL_EXTERNAL or output from collect_external_func_from_qemu_legacy_log.pl>\n";
     exit 1;
 }
 
 my $script_file = basename($0);
 my $script_folder = $0;
 $script_folder =~ s/$script_file$//;
-my $elf_address_range = 0x200000;
 
 # Get ELF file info
 my $elf_file = "";
@@ -52,10 +51,6 @@ close IN;
 # Tune job size
 my $split_func_cnt = 400;
 my $func_group_size_limit = 30;
-my $func_split = -1;
-if ($#ARGV >= 4) {
-  $func_split = $ARGV[4];
-}
 my $restore_count_down = 0;
 my $split_func_cnt_backup = $split_func_cnt;
 my %func_group_size_stat = ();
@@ -77,11 +72,11 @@ my %force_group_together_raw = ();
 my %conditional_external = ();
 my $got_samples = 0;
 my $all_external = 0;
-if ($ARGV[3] eq "ALL_EXTERNAL") {
+if ($ARGV[2] eq "ALL_EXTERNAL") {
   $got_samples = 1;
   $all_external = 1;
 } else {
-  open IN, "< $ARGV[3]" or die "Cannot open $ARGV[3] for read!\n";
+  open IN, "< $ARGV[2]" or die "Cannot open $ARGV[2] for read!\n";
   while (<IN>) {
       my $line = $_;
       chomp($line);
@@ -121,7 +116,6 @@ if ($got_samples == 0) {
   exit 0;
 }
 my $with_dump_registers = $ARGV[1];
-my $with_instr_stats = $ARGV[2];
 open IN, "< $ARGV[0]" or die "Cannot open $ARGV[0] for read!\n";
 `mkdir -p $ARGV[0].splits`;
 my @xmms = ();
@@ -169,7 +163,7 @@ while (<IN>) {
       next;
     }
     if ($line =~ /call\s+lookup_tb_ptr,/) {
-      $line = " call jmp_ind,\$0x1,\$0,rip";
+      $line = " call jmp_ind,\$0x1,\$0,env,rip";
     }
     if ($line =~ /^\s*ret\s+\$0x0$/) {
       $line = " ret rip";
@@ -221,10 +215,6 @@ if ($current_func ne "") {
 my $idx = 0;
 my $file_idx = 0;
 my $cnt_in_current_ir = 0;
-if ($func_split == $file_idx) {
-    $restore_count_down = $split_func_cnt;
-    $split_func_cnt = 1;
-}
 open OUT, "> $ARGV[0].splits/$file_idx.tcg.ir" or die "Cannot open $ARGV[0].splits/$file_idx.tcg.ir for write!\n";
 my $last_file_idx = $file_idx;
 $file_idx = $file_idx + 1;
@@ -232,7 +222,6 @@ foreach my $x (@xmms) {
     print OUT "$x\n";
 }
 print OUT "\n";
-my @all_external_ret = ();
 my %buffered_funcs = ();
 my @out_buffer = ();
 my %current_force_group = ();
@@ -278,10 +267,6 @@ while ($idx < @funcs) {
             close OUT;
             %buffered_funcs = ();
             @out_buffer = ();
-            if ($func_split == $file_idx) {
-                $restore_count_down = $split_func_cnt;
-                $split_func_cnt = 1;
-            }
             open OUT, "> $ARGV[0].splits/$file_idx.tcg.ir" or die "Cannot open $ARGV[0].splits/$file_idx.tcg.ir for write!\n";
             $last_file_idx = $file_idx;
             $file_idx = $file_idx + 1;
@@ -303,12 +288,8 @@ while ($idx < @funcs) {
     if (exists $current_force_group{$funcs_name[$idx]}) {
         delete $current_force_group{$funcs_name[$idx]};
     }
-    if ($is_jit_ir == 0 and $all_external and $buf_info{'OUT'} =~ /\sret\s/) {
-        push @all_external_ret, \%buf_info;
-    } else {
-        push @out_buffer, \%buf_info;
-        $cnt_in_current_ir = $cnt_in_current_ir + 1;
-    }
+    push @out_buffer, \%buf_info;
+    $cnt_in_current_ir = $cnt_in_current_ir + 1;
     $buffered_funcs{$funcs_name[$idx]} = 1;
     $idx = $idx + 1;
     my $info_ptr = \%buf_info;
@@ -316,12 +297,8 @@ while ($idx < @funcs) {
         my %buf_info2 = ();
         $buf_info2{'OUT'} = $funcs[$idx];
         $buf_info2{'FUNC'} = $funcs_name[$idx];
-        if ($is_jit_ir == 0 and $all_external and $buf_info2{'OUT'} =~ /\sret\s/) {
-          push @all_external_ret, \%buf_info2;
-        } else {
-          push @out_buffer, \%buf_info2;
-          $cnt_in_current_ir = $cnt_in_current_ir + 1;
-        }
+        push @out_buffer, \%buf_info2;
+        $cnt_in_current_ir = $cnt_in_current_ir + 1;
         $buffered_funcs{$funcs_name[$idx]} = 1;
         $idx = $idx + 1;
         $info_ptr = \%buf_info2;
@@ -363,23 +340,6 @@ if (@out_buffer) {
     `rm -f $ARGV[0].splits/$file_idx.tcg.ir`;
 }
 
-my $ret_idx = 0;
-while ($all_external and @all_external_ret > 0) {
-  open OUT, "> $ARGV[0].splits/RET$ret_idx.tcg.ir" or die "Cannot open $ARGV[0].splits/RET$ret_idx.tcg.ir for write!\n";
-  $last_file_idx = $ret_idx;
-  foreach my $x (@xmms) {
-      print OUT "$x\n";
-  }
-  print OUT "\n";
-  my $count = 400;
-  while ($count > 0 and @all_external_ret) {
-      my $entry = shift @all_external_ret;
-      print OUT &add_dump_stats("EXTERNAL:$entry->{'OUT'}\n");
-      $count = $count - 1;
-  }
-  close OUT;
-  $ret_idx = $ret_idx + 1;
-}
 `ls $ARGV[0].splits/*.ir | parallel $script_folder/update_alignment.pl`;
 `ls $ARGV[0].splits/*.ir | parallel $script_folder/update_unaligned_scalar_memory.pl`;
 open OUT, "> $ARGV[0].splits/END.hex" or die "Cannot open $ARGV[0].splits/END.hex for write!\n";
@@ -417,24 +377,7 @@ sub add_dump_stats
         die "";
     }
     my $icount_hex = sprintf("0x%x", $icount);
-    my $add_for_stats = "";
-    if ($with_instr_stats) {
-        $add_for_stats = " add_i64 loc641,env,\$0x0\n";
-        $add_for_stats = $add_for_stats." sub_i64 loc641,loc641,\$0x30\n";
-        $add_for_stats = $add_for_stats." qemu_ld_i64 loc642,loc641,noat+al8+leq,2\n";
-        $add_for_stats = $add_for_stats." add_i64 loc642,loc642,\$$icount_hex\n";
-        $add_for_stats = $add_for_stats." qemu_st_i64 loc642,loc641,noat+al8+leq,2\n";
-        if (hex("0x".$current_func_offset) < $elf_address_range) {
-            $add_for_stats = $add_for_stats." add_i64 loc644,env,\$0x0\n";
-            $add_for_stats = $add_for_stats." sub_i64 loc644,loc644,\$0x28\n";
-            $add_for_stats = $add_for_stats." qemu_ld_i64 loc645,loc644,noat+al8+leq,2\n";
-            my $pointer_hex_offset = sprintf("0x%x", hex("0x".$current_func_offset)*8);
-            $add_for_stats = $add_for_stats." add_i64 loc645,loc645,\$$pointer_hex_offset\n";
-            $add_for_stats = $add_for_stats." qemu_ld_i64 loc646,loc645,noat+al8+leq,2\n";
-            $add_for_stats = $add_for_stats." add_i64 loc646,loc646,\$0x1\n";
-            $add_for_stats = $add_for_stats." qemu_st_i64 loc646,loc645,noat+al8+leq,2\n";
-        }
-    }
+    my $add_for_stats = " x86_inst_cnt \$$icount_hex\n";
     if ($with_dump_registers) {
         $input =~ s/^$type:\$0x$current_func_offset:icount:$icount:\n/$type:\$0x$current_func_offset:\ncall dump_registers,\$0x0,\$0,env,\$0x$current_func_offset\n$add_for_stats/;
     } else {
