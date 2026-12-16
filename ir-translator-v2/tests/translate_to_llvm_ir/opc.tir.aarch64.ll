@@ -702,7 +702,7 @@ T106.z:                                           ; preds = %bb_false11
   br label %T106.merge, !tcg.op !111
 
 T106.nz:                                          ; preds = %bb_false11
-  %T106.ct_result = call i32 @llvm.ctlz.i32.i32(i32 %T106.tmp2), !tcg.op !111
+  %T106.ct_result = call i32 @llvm.ctlz.i32(i32 %T106.tmp2, i1 false), !tcg.op !111
   br label %T106.merge, !tcg.op !111
 
 T106.merge:                                       ; preds = %T106.nz, %T106.z
@@ -718,7 +718,7 @@ T107.z:                                           ; preds = %T106.merge
   br label %T107.merge, !tcg.op !112
 
 T107.nz:                                          ; preds = %T106.merge
-  %T107.ct_result = call i64 @llvm.ctlz.i64.i64(i64 %T107.tmp2), !tcg.op !112
+  %T107.ct_result = call i64 @llvm.ctlz.i64(i64 %T107.tmp2, i1 false), !tcg.op !112
   br label %T107.merge, !tcg.op !112
 
 T107.merge:                                       ; preds = %T107.nz, %T107.z
@@ -734,7 +734,7 @@ T108.z:                                           ; preds = %T107.merge
   br label %T108.merge, !tcg.op !113
 
 T108.nz:                                          ; preds = %T107.merge
-  %T108.ct_result = call i32 @llvm.cttz.i32.i32(i32 %T108.tmp2), !tcg.op !113
+  %T108.ct_result = call i32 @llvm.cttz.i32(i32 %T108.tmp2, i1 false), !tcg.op !113
   br label %T108.merge, !tcg.op !113
 
 T108.merge:                                       ; preds = %T108.nz, %T108.z
@@ -750,7 +750,7 @@ T109.z:                                           ; preds = %T108.merge
   br label %T109.merge, !tcg.op !114
 
 T109.nz:                                          ; preds = %T108.merge
-  %T109.ct_result = call i64 @llvm.cttz.i64.i64(i64 %T109.tmp2), !tcg.op !114
+  %T109.ct_result = call i64 @llvm.cttz.i64(i64 %T109.tmp2, i1 false), !tcg.op !114
   br label %T109.merge, !tcg.op !114
 
 T109.merge:                                       ; preds = %T109.nz, %T109.z
@@ -2149,13 +2149,17 @@ declare i32 @llvm.ctpop.i32(i32) #1
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
 declare i64 @llvm.ctpop.i64(i64) #1
 
-declare i32 @llvm.ctlz.i32.i32(i32)
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare i32 @llvm.ctlz.i32(i32, i1 immarg) #1
 
-declare i64 @llvm.ctlz.i64.i64(i64)
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare i64 @llvm.ctlz.i64(i64, i1 immarg) #1
 
-declare i32 @llvm.cttz.i32.i32(i32)
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare i32 @llvm.cttz.i32(i32, i1 immarg) #1
 
-declare i64 @llvm.cttz.i64.i64(i64)
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare i64 @llvm.cttz.i64(i64, i1 immarg) #1
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
 declare <16 x i8> @llvm.smax.v16i8.v16i8(<16 x i8>, <16 x i8>) #1

@@ -213,24 +213,16 @@ void translate_ct_intrinsic(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
     LLVMBuildCondBr(builder, b, bb_ctz_is_zero, bb_ctz_not_zero);
     LLVMPositionBuilderAtEnd(builder, bb_ctz_is_zero);
     LLVMBuildBr(builder, bb_ctz_merge);
-    // NOTICE: aarch64 requires single argument
-    //LLVMTypeRef intrinsic_types[] = {llvm_ty, LLVMInt1Type()};
-    LLVMTypeRef intrinsic_types[] = {llvm_ty};
+    LLVMTypeRef intrinsic_types[] = {llvm_ty, LLVMInt1Type()};
     char intrinsic_func[128] = {0};
-    if (tcg_ty <= LLVMInt64) {
-        snprintf(intrinsic_func, sizeof(intrinsic_func), "%s.i%d", intrinsic, llvm_vector_elem_bit_counts[tcg_ty * 2 + 1]);
-    } else {
-        snprintf(intrinsic_func, sizeof(intrinsic_func), "%s.v%di%d", intrinsic, llvm_vector_elem_bit_counts[tcg_ty * 2], llvm_vector_elem_bit_counts[tcg_ty * 2 + 1]);
-    }
-    LLVMValueRef fn = create_intrinsic_declaration(intrinsic_func, llvm_ty, intrinsic_types, 1);
-    LLVMTypeRef fn_type  = LLVMFunctionType(llvm_ty, intrinsic_types, 1, 0);
+    snprintf(intrinsic_func, sizeof(intrinsic_func), "%s", intrinsic);
+    LLVMValueRef fn = create_intrinsic_declaration(intrinsic_func, llvm_ty, intrinsic_types, 2);
+    LLVMTypeRef fn_type  = LLVMFunctionType(llvm_ty, intrinsic_types, 2, 0);
 
     LLVMPositionBuilderAtEnd(builder, bb_ctz_not_zero);
-    // NOTICE: aarch64 requires single argument
-    //LLVMValueRef false_val = LLVMConstInt(LLVMInt1Type(), 0, 0);
-    //LLVMValueRef call_args[] = {in1, false_val};
-    LLVMValueRef call_args[] = {in1};
-    LLVMValueRef call_result = BUILD_CALL2(builder, fn_type, fn, call_args, 1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ct_result"));
+    LLVMValueRef false_val = LLVMConstInt(LLVMInt1Type(), 0, 0);
+    LLVMValueRef call_args[] = {in1, false_val};
+    LLVMValueRef call_result = BUILD_CALL2(builder, fn_type, fn, call_args, 2, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ct_result"));
     LLVMBuildBr(builder, bb_ctz_merge);
 
     LLVMPositionBuilderAtEnd(builder, bb_ctz_merge);
