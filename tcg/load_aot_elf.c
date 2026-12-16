@@ -70,14 +70,19 @@
  *       4. symbol defined inside the image (bias + st_value, or
  *          bias + section-base + st_value for ET_REL)
  *       5. process globals guest_base / cpuinfo / helper_retaddr /
- *          stress_exception (weak externs, optionally dlsym(RTLD_DEFAULT, name))
+ *          stress_exception / AES_sbox / AES_Td0 / AES_isbox / AES_Te0
+ *          (weak externs, optionally dlsym(RTLD_DEFAULT, name))
  *       6. weak undefined -> 0; otherwise the load fails
  *
- *   * Process globals (no API change). The four QEMU host globals
+ *   * Process globals (no API change). The eight QEMU host globals
  *       uintptr_t          guest_base;
  *       unsigned           cpuinfo;
  *       __thread uintptr_t helper_retaddr;
  *       int                stress_exception;
+ *       const uint8_t      AES_sbox[256];
+ *       const uint32_t     AES_Td0[256];
+ *       const uint8_t      AES_isbox[256];
+ *       const uint32_t     AES_Te0[256];
  *     are assumed to exist in the current process. When the loader is linked
  *     into the same binary, weak extern declarations bind to them directly.
  *     When they are only visible in the dynamic symbol table (dlopen'ed
@@ -87,7 +92,11 @@
  *       { "guest_base",       (uint64_t)&guest_base       },
  *       { "cpuinfo",          (uint64_t)&cpuinfo          },
  *       { "helper_retaddr",   (uint64_t)&helper_retaddr   },
- *       { "stress_exception", (uint64_t)&stress_exception }
+ *       { "stress_exception", (uint64_t)&stress_exception },
+ *       { "AES_sbox",         (uint64_t)&AES_sbox         },
+ *       { "AES_Td0",          (uint64_t)&AES_Td0          },
+ *       { "AES_isbox",        (uint64_t)&AES_isbox        },
+ *       { "AES_Te0",          (uint64_t)&AES_Te0          }
  *     Define AOT_NO_PROCESS_GLOBALS=1 to disable the built-in weak/dlsym
  *     lookup and rely only on HelperFuncs for these names.
  *     __tls_get_addr (used by general-dynamic TLS code) is resolved too.
@@ -107,6 +116,10 @@
  *     the copy address for each (symtab, symidx); the initial value is copied
  *     from the process global into the loaded image, and later references to
  *     that symbol resolve to the copy rather than to the original variable.
+ *     A COPY with st_size == 0 uses sizeof(uintptr_t) / sizeof(unsigned) /
+ *     sizeof(int) / 256 / 256*sizeof(uint32_t) / 256 / 256*sizeof(uint32_t)
+ *     for guest_base, cpuinfo, stress_exception, AES_sbox, AES_Td0, AES_isbox,
+ *     AES_Te0.
  *
  *   * AArch64: ABS64/32/16, PREL64/32/16, GLOB_DAT, JUMP_SLOT, RELATIVE,
  *     IRELATIVE, COPY, ADR_PREL_LO21, ADR_PREL_PG_HI21(_NC), ADD_ABS_LO12_NC,
@@ -240,12 +253,20 @@ extern uintptr_t guest_base;
 extern unsigned cpuinfo;
 extern __thread uintptr_t helper_retaddr;
 extern int stress_exception;
+extern const uint8_t AES_sbox[256];
+extern const uint32_t AES_Td0[256];
+extern const uint8_t AES_isbox[256];
+extern const uint32_t AES_Te0[256];
 extern void *__tls_get_addr(void *);
 #if defined(__GNUC__) || defined(__clang__)
 #pragma weak guest_base
 #pragma weak cpuinfo
 #pragma weak helper_retaddr
 #pragma weak stress_exception
+#pragma weak AES_sbox
+#pragma weak AES_Td0
+#pragma weak AES_isbox
+#pragma weak AES_Te0
 #pragma weak __tls_get_addr
 #endif
 #endif
@@ -493,7 +514,6 @@ static void alog(Aot *a, const char *fmt, ...)
     char line[1100];
     snprintf(line, sizeof line, "load_aot_elf: %s", buf);
     a->log(line);
-    a->log("\n");
 }
 #define AOT_ERR(a, ...) do { alog((a), "error: " __VA_ARGS__); goto fail; } while (0)
 
@@ -789,6 +809,22 @@ static uint64_t process_global_addr(Aot *a, const char *nm)
         uintptr_t p = (uintptr_t)&stress_exception;
         if (p) return (uint64_t)p;
     }
+    if (!strcmp(nm, "AES_sbox")) {
+        uintptr_t p = (uintptr_t)(const void *)AES_sbox;
+        if (p) return (uint64_t)p;
+    }
+    if (!strcmp(nm, "AES_Td0")) {
+        uintptr_t p = (uintptr_t)(const void *)AES_Td0;
+        if (p) return (uint64_t)p;
+    }
+    if (!strcmp(nm, "AES_isbox")) {
+        uintptr_t p = (uintptr_t)(const void *)AES_isbox;
+        if (p) return (uint64_t)p;
+    }
+    if (!strcmp(nm, "AES_Te0")) {
+        uintptr_t p = (uintptr_t)(const void *)AES_Te0;
+        if (p) return (uint64_t)p;
+    }
     if (!strcmp(nm, "__tls_get_addr")) {
         uintptr_t p = (uintptr_t)&__tls_get_addr;
         if (p) return (uint64_t)p;
@@ -799,6 +835,10 @@ static uint64_t process_global_addr(Aot *a, const char *nm)
         int allowed = (!strcmp(nm, "guest_base") || !strcmp(nm, "cpuinfo") ||
                        !strcmp(nm, "helper_retaddr") ||
                        !strcmp(nm, "stress_exception") ||
+                       !strcmp(nm, "AES_sbox") ||
+                       !strcmp(nm, "AES_Td0") ||
+                       !strcmp(nm, "AES_isbox") ||
+                       !strcmp(nm, "AES_Te0") ||
                        !strcmp(nm, "__tls_get_addr"));
 #ifdef AOT_DLSYM_ANY_SYMBOL
         allowed = 1;
@@ -870,6 +910,9 @@ static size_t copy_reloc_size(Aot *a, const SymTab *st, uint32_t symidx)
             sz = sizeof(uintptr_t);
         else if (!strcmp(nm, "cpuinfo")) sz = sizeof(unsigned);
         else if (!strcmp(nm, "stress_exception")) sz = sizeof(int);
+        else if (!strcmp(nm, "AES_sbox") || !strcmp(nm, "AES_isbox")) sz = 256;
+        else if (!strcmp(nm, "AES_Td0") || !strcmp(nm, "AES_Te0"))
+            sz = 256 * sizeof(uint32_t);
     }
     if (sz > (uint64_t)SIZE_MAX || sz > (1ULL << 20)) {
         alog(a, "error: COPY relocation for '%s' has implausible size %" PRIu64,
