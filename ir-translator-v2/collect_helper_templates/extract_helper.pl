@@ -1423,6 +1423,13 @@ my $total_size = -s $ARGV[1];
 my $txt = &GetText($current_pos, ($total_size - 1));
 $blank_info = $blank_info."\n".$txt;
 
+# $blank_info is copied verbatim into EVERY generated helper template.  A
+# file-scope array definition (e.g. const uint8_t AES_sbox[256] = {...};)
+# would therefore be emitted once per template and cause "multiple definition"
+# errors when those templates are linked together.  Strip them here, once,
+# before anything downstream parses or renders the background text.
+$blank_info = &remove_array_definitions($blank_info);
+
 # Collect call sites 
 my %callsite_lookup = ();
 my %callsite_lookup_map = ();
@@ -4497,6 +4504,113 @@ sub populate_additional_arguments_on_execution_path
       }
     }
   }
+}
+
+# Remove string/char literals and comments from a line before using it for
+# pattern matching.  A "};" inside a string (e.g. "}; not an end") or a
+# comment must not be mistaken for the end of an initializer.  The original
+# line is still what gets emitted.  $st carries a /* ... */ state across lines.
+sub strip_array_match_noise
+{
+  my ($line, $st) = @_;
+  $line =~ s{"(?:\\.|[^"\\])*"}{""}g;
+  $line =~ s{'(?:\\.|[^'\\])*'}{''}g;
+  if ($$st) {
+    if ($line =~ s/^.*?\*\///) { $$st = 0; } else { return ""; }
+  }
+  $line =~ s{/\*.*?\*/}{ }g;
+  if ($line =~ m{/\*}) {
+    $line =~ s{/\*.*$}{ };
+    $$st = 1;
+  }
+  $line =~ s{//.*$}{ };
+  return $line;
+}
+
+# ---------------------------------------------------------------------------
+# Remove file-scope array definitions from the background text ($blank_info).
+#
+# Begin pattern: <symbol name>[<number or empty>] = {
+#   - bracket groups may repeat (multi-dimensional arrays: [4][4])
+#   - bracket content is generic (number, empty, or a macro/expression)
+#   - optional qualifiers such as __attribute__((...)) may sit before "="
+#   - "= {" may be split across two lines
+# End pattern:   };
+#
+# Both single-line ("int a[2] = { 1, 2 };") and multi-line definitions are
+# handled, including nested braces inside the initializer.  Plain declarations
+# ("extern const uint8_t AES_sbox[256];") and preprocessor lines are kept, so
+# a shared header can still provide the symbol to the generated templates.
+#
+# "static" arrays have internal linkage, so they can never collide across
+# template files: only non-static definitions are stripped.  Static ones are
+# emitted verbatim (including all of their initializer lines).
+# ---------------------------------------------------------------------------
+sub remove_array_definitions
+{
+  my ($txt) = @_;
+  my $cleaned = "";
+  my $in_array = 0;
+  my $skip_array = 1;            # 0 = keep this array's lines (static)
+  my $in_comment = 0;
+  my $pending_line;              # possible array head waiting for "= {"
+  my $pending_static = 0;
+  my $array_begin = qr/(\w+)(?:\s*\[\s*[^\[\]]*\s*\])+\s*[^=;{}]*=\s*\{/;
+  my $array_head  = qr/(\w+)(?:\s*\[\s*[^\[\]]*\s*\])+\s*[^;{}]*$/;
+  foreach my $orig (split(/\n/, $txt)) {
+    my $line = &strip_array_match_noise($orig, \$in_comment);
+    if ($in_array) {
+      # Walk to the terminating "};".  Nested braces inside the initializer
+      # do not contain ";" and are ignored.  Static arrays are emitted rather
+      # than skipped.
+      $cleaned = $cleaned.$orig."\n" if not $skip_array;
+      $in_array = 0 if $line =~ /\}\s*;/;
+      next;
+    }
+    if (defined $pending_line) {
+      if ($line =~ /^\s*(?:=\s*)?\{/) {
+        # Confirmed: the head line and this "= {" line start an array
+        # definition.  Keep both for "static", drop both otherwise.
+        my $is_static = $pending_static;
+        $skip_array = $is_static ? 0 : 1;
+        if ($is_static) {
+          $cleaned = $cleaned.$pending_line."\n".$orig."\n";
+        }
+        $in_array = 1;
+        $in_array = 0 if $line =~ /\}\s*;/;
+        $pending_line = undef;
+        $pending_static = 0;
+        next;
+      }
+      $cleaned = $cleaned.$pending_line."\n";
+      $pending_line = undef;
+      $pending_static = 0;
+      # fall through and process this line normally
+    }
+    # Preprocessor lines can contain arbitrary text; never treat them as a
+    # definition (but keep them verbatim in the output).
+    if ($line =~ /^\s*#/) {
+      $cleaned = $cleaned.$orig."\n";
+      next;
+    }
+    if ($line =~ $array_begin) {
+      my $is_static = ($line =~ /^\s*static\b/) ? 1 : 0;
+      $skip_array = $is_static ? 0 : 1;
+      # A one-line definition closes on this very line; otherwise enter the
+      # walking state until the "};" tail.
+      $cleaned = $cleaned.$orig."\n" if $is_static;
+      $in_array = 1 if not $line =~ /\}\s*;/;
+      next;
+    }
+    if ($line =~ $array_head) {
+      $pending_line = $orig;
+      $pending_static = ($line =~ /^\s*static\b/) ? 1 : 0;
+      next;
+    }
+    $cleaned = $cleaned.$orig."\n";
+  }
+  $cleaned = $cleaned.$pending_line."\n" if defined $pending_line;
+  return $cleaned;
 }
 
 sub filter_blank_info {

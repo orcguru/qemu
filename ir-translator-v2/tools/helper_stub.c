@@ -1,4 +1,8 @@
 #include <stdint.h>
+const uint32_t AES_Te0[256];
+const uint8_t AES_isbox[256];
+const uint32_t AES_Td0[256];
+const uint8_t AES_sbox[256];
 int stress_exception;
 __thread uintptr_t helper_retaddr;
 uintptr_t guest_base;
