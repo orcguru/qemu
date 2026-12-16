@@ -67,6 +67,7 @@ int mapper_use_scalable_vector(void);
 int clang_use_scalable_vector_for_arch(void);
 void setup_env_for_stack_switch(LLVMBuilderRef builder, StackAlloca *stack, const char *prefix);
 int get_counter_setting(void);
+void update_counter(LLVMValueRef cpu, uint64_t *pos_info, int pos_cnt, int val, const char *prefix);
 extern void LLVMSetQEMUAOTEnvRegMode(int);
 extern int  LLVMGetQEMUAOTEnvRegMode(void);
 

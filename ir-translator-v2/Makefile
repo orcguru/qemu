@@ -713,6 +713,7 @@ clean-local:
 	rm -rf tests/translate_to_llvm_ir/out
 	rm -rf tests/translate_then_gen_asm_snippet/out
 	rm -rf tests/helper/out
+	rm -rf tests/misc/out
 	rm -rf .san .cov coverage
 	rm -f *.gcda *.gcno *.gcov *.d
 	rm -f tests/expand_tcg_ir/*.err tests/expand_tcg_ir/*.exp.tmp
@@ -730,7 +731,7 @@ clean-all: clean clean-template
 # ============================================================================
 # Testing infrastructure
 #
-# Four suites:
+# Five suites:
 #   1. tests/expand_tcg_ir        -> tcg_printer, compared against .exp
 #   2. tests/translate_to_llvm_ir -> tcg_mapper + llvm_annotate.py, compared
 #      against a *host-arch specific* golden .ll file
@@ -739,6 +740,8 @@ clean-all: clean clean-template
 #                                    *host-arch specific* golden .s file
 #   4. tests/helper               -> full AOT pipeline + qemu-x86_64, final
 #                                    register dump compared against .exp
+#   5. tests/misc                 -> same AOT pipeline with counters enabled,
+#                                    qemu-x86_64 stdout compared against .exp
 #
 # The suites normally run the plain binaries.  The *-san targets re-run them
 # against sanitizer-instrumented copies (see the "sanitizers" section below);
@@ -2056,6 +2059,308 @@ test-helper: $(TCG_MAPPER)
 	exit $$rc
 
 # ============================================================================
+# Suite 5: tests/misc  (end-to-end counter check via qemu-x86_64 stdout)
+# ============================================================================
+#
+# One case today: tests/misc/counter.tir + tests/misc/counter.exp.  The .exp
+# file has TWO supported forms, chosen automatically:
+#
+#   (a) EXACT OUTPUT (default when there are no STDOUT: directives): every
+#       non-blank, non-comment line of .exp IS the expected qemu-x86_64 stdout,
+#       in order.  The captured stdout is diff -u'd against it, so extra lines,
+#       missing lines, changed counters and changed ordering all fail.  This is
+#       the form counter.exp uses - it is the plugin's plain verbatim output.
+#       Trailing CR / trailing blanks are normalised, and BLANK LINES anywhere
+#       are ignored on both sides (the plugin emits a bare separator newline
+#       that is not part of the expected output).  Leading indentation is
+#       preserved, so a changed counter or a changed column still fails.
+#       Set MISC_STDOUT_IGNORE_BLANK=0 to keep blank lines significant.
+#   (b) STDOUT: directives: EVERY STDOUT: line must appear as a literal
+#       substring of stdout.  STDOUT_REGEX: switches one line to a POSIX ERE
+#       match (aliases STDOUT_LITERAL/STDOUT_CONTAINS and STDOUT_RE are
+#       accepted too).  Multiple lines are ANDed; blank lines and # comments
+#       are ignored.  Non-directive lines are ignored in this mode.
+#
+# MISC_STDOUT_EXACT=1 forces form (a), =0 forces form (b); default auto picks
+# (a) unless the .exp contains STDOUT: directives.  There is deliberately NO
+# *-update sub-target: the expectation is stable, just like suite 4's .exp.
+#
+# The pipeline is built exactly like suite 4, with <name> substituted:
+#
+#     rm -rf tests/misc/out/scratch/<name>
+#     mkdir  tests/misc/out/scratch/<name>
+#     cp     tests/misc/<name>.tir tests/misc/out/scratch/<name>/
+#     ./tcg_mapper -c tests/misc/out/scratch/<name>/<name>.tir
+#     ./scripts/native_link_obj.pl tests/misc/out/scratch/<name>
+#     cp     tests/helper/example tests/misc/out/scratch/<name>
+#     ./tools/elf_add_maps .../example.aot.pre -o .../example.aot
+#     stdbuf -e 0 -o 0 qemu-x86_64 -d aot -D .../aot.log \
+#         -plugin <qemu-x86_64 folder>/contrib/plugins/libdump_cpustate.so \
+#         .../example   > tests/misc/out/<name>.qemu.out
+#                       2> tests/misc/out/<name>.qemu.err
+#
+# -c on tcg_mapper enables the AOT counters (MISC_MAPPER_FLAGS ?= -c,
+# overridable); the -plugin prints their values, and stdbuf makes sure those
+# messages really reach the REDIRECTED stdout file before qemu disappears.
+# stdout is authoritative here: <name>.qemu.out is what the STDOUT: lines
+# are matched against.  qemu-user's non-zero exit status is only recorded
+# (<name>.qemu.exitcode), not treated as a failure - same reasoning as suite 4.
+# Set MISC_QEMU_STRICT=1 to restore strict exit-code checking.
+#
+# Every path is an overridable make variable.  MISC_QEMU defaults to
+# $(HELPER_QEMU), and the plugin folder is derived from MISC_QEMU itself, so
+# overriding either binary picks the plugin from that same QEMU tree.  The
+# example binary is REUSED from tests/helper (MISC_EXAMPLE).  Like suite 4,
+# missing external prerequisites make the suite SKIP gracefully (rc=0) so
+# `make test` still works on a machine without the QEMU/AOT tools.
+#
+# Handy invocations:
+#   make test-misc
+#   make test-misc ONLY=counter
+#   make test-misc MISC_MAPPER_FLAGS=-c            # default
+#   make test-misc MISC_QEMU=/path/to/qemu-x86_64  # plugin from that folder
+#   make test-misc MISC_QEMU_PLUGIN=               # disable -plugin
+#   make test-misc MISC_QEMU_STDBUF=               # keep default buffering
+#   make test-misc MISC_QEMU_STRICT=1
+#   make test-misc MISC_STDOUT_EXACT=1          # force exact-output diff
+#   make test-misc MISC_STDOUT_EXACT=0          # force STDOUT: directives
+#   make test-misc MISC_STDOUT_IGNORE_BLANK=0    # blank lines are significant
+#
+# Artifacts (cleaned by `make clean`):
+#   tests/misc/out/scratch/<name>/              <- that case's working dir
+#   tests/misc/out/<name>.qemu.{out,err}        <- stdout IS the check source
+#   tests/misc/out/<name>.qemu.exitcode
+#   tests/misc/out/<name>.{mapper,link,maps,cp,example}.{out,err}
+#   tests/misc/out/<name>.stdout.{lit,re,exact,exp.norm,act.norm,diff}
+# ----------------------------------------------------------------------------
+
+MISC_DIR        := tests/misc
+MISC_TIR_FILES  := $(sort $(wildcard $(MISC_DIR)/*.tir))
+MISC_OUT        := $(MISC_DIR)/out
+MISC_SCRATCH    := $(MISC_OUT)/scratch
+
+# The example binary is shared with suite 4.
+MISC_EXAMPLE        ?= $(HELPER_DIR)/example
+MISC_LINK_OBJ       ?= ./scripts/native_link_obj.pl
+MISC_ELF_ADD_MAPS   ?= ./tools/elf_add_maps
+MISC_QEMU           ?= $(HELPER_QEMU)
+MISC_QEMU_STRICT    ?= 0
+
+# -c enables tcg_mapper's AOT counters for this suite.
+MISC_MAPPER_FLAGS   ?= -c
+
+# .exp comparison mode: auto = exact-output diff unless STDOUT: lines exist.
+MISC_STDOUT_EXACT   ?= auto
+
+# In exact-output mode, ignore blank lines on BOTH sides (the QEMU plugin
+# writes an empty separator line that the golden .exp does not carry).
+# Set to 0/off/no/false to make blank lines part of the diff.
+MISC_STDOUT_IGNORE_BLANK ?= 1
+MISC_IGNORE_BLANK_OFF    := 0 off no false OFF NO FALSE Off No False
+MISC_DROP_BLANK_FLAG     := $(if $(filter-out $(MISC_IGNORE_BLANK_OFF),$(strip $(MISC_STDOUT_IGNORE_BLANK))),1,0)
+
+# qemu-x86_64's own folder holds the plugin.
+MISC_QEMU_DIR       := $(patsubst %/,%,$(dir $(MISC_QEMU)))
+MISC_QEMU_PLUGIN    ?= $(MISC_QEMU_DIR)/contrib/plugins/libdump_cpustate.so
+
+# Unbuffered stdout/stderr so the counter messages reach the redirected file.
+MISC_QEMU_STDBUF    ?= stdbuf -e 0 -o 0
+
+# Optional subset filter: make test-misc ONLY=counter
+ifeq ($(ONLY),)
+MISC_CASES := $(MISC_TIR_FILES)
+else
+MISC_CASES := $(foreach f,$(MISC_TIR_FILES),\
+	$(if $(findstring $(ONLY),$(basename $(notdir $f))),$f))
+endif
+
+# Run every case in a subshell: it prints its own diagnostics and returns
+# 0=PASS / 1=FAIL / 2=SKIP.  That keeps a bad case from aborting the loop and
+# lets us aggregate deterministically.  These are ordinary make variables, so
+# command-line overrides are inherited by test-san / coverage through `test`.
+test-misc: $(TCG_MAPPER)
+	@if [ -z "$(strip $(MISC_CASES))" ]; then \
+		echo "No .tir case found under $(MISC_DIR)/"; \
+		exit 0; \
+	fi; \
+	missing=""; \
+	for p in "$(MISC_EXAMPLE)" "$(MISC_LINK_OBJ)" "$(MISC_ELF_ADD_MAPS)" "$(MISC_QEMU)"; do \
+		[ -e "$$p" ] || missing="$$missing $$p"; \
+	done; \
+	if [ -n "$(MISC_QEMU_PLUGIN)" ] && [ ! -e "$(MISC_QEMU_PLUGIN)" ]; then \
+		missing="$$missing $(MISC_QEMU_PLUGIN)"; \
+	fi; \
+	if [ -n "$$missing" ]; then \
+		echo "SKIP: tests/misc - missing prerequisite(s):$$missing"; \
+		echo "      override with MISC_EXAMPLE= MISC_LINK_OBJ= MISC_ELF_ADD_MAPS= MISC_QEMU= MISC_QEMU_PLUGIN="; \
+		exit 0; \
+	fi; \
+	mkdir -p "$(MISC_OUT)"; \
+	echo "==================================================================="; \
+	echo "tests/misc: $(words $(MISC_CASES)) case(s), TEST_ARCH=$(TEST_ARCH)"; \
+	echo "example               : $(MISC_EXAMPLE)"; \
+	echo "mapper flags         : $(if $(strip $(MISC_MAPPER_FLAGS)),$(strip $(MISC_MAPPER_FLAGS)),(none))"; \
+	echo "qemu                  : $(MISC_QEMU)"; \
+	echo "qemu plugin           : $(if $(strip $(MISC_QEMU_PLUGIN)),$(MISC_QEMU_PLUGIN),(none))"; \
+	echo "stdio wrapper         : $(if $(strip $(MISC_QEMU_STDBUF)),$(MISC_QEMU_STDBUF),(none))"; \
+	echo "exact blank lines     : $(if $(filter 1,$(MISC_DROP_BLANK_FLAG)),ignored in diff,significant)"; \
+	echo "==================================================================="; \
+	qemu_prefix="$(MISC_QEMU_STDBUF)"; \
+	if [ -n "$$qemu_prefix" ] && ! command -v stdbuf >/dev/null 2>&1; then \
+		echo "       note: stdbuf not found; running qemu with default buffering"; \
+		qemu_prefix=""; \
+	fi; \
+	qemu_plugin="$(MISC_QEMU_PLUGIN)"; \
+	if [ -n "$$qemu_plugin" ]; then qemu_plugin_args="-plugin $$qemu_plugin"; else qemu_plugin_args=""; fi; \
+	pass=0; fail=0; skip=0; \
+	for tir in $(MISC_CASES); do \
+		name=$$(basename "$$tir" .tir); \
+		exp="$${tir%.tir}.exp"; \
+		scratch="$(MISC_SCRATCH)/$$name"; \
+		stdout="$(MISC_OUT)/$$name.qemu.out"; \
+		stderr="$(MISC_OUT)/$$name.qemu.err"; \
+		( \
+			echo "==> $$tir"; \
+			if [ ! -f "$$exp" ]; then \
+				echo "SKIP: $$tir (no $$exp)"; exit 2; \
+			fi; \
+			stdlit="$(MISC_OUT)/$$name.stdout.lit"; \
+			stdre="$(MISC_OUT)/$$name.stdout.re"; \
+			exact="$(MISC_OUT)/$$name.stdout.exact"; \
+			stdexp="$(MISC_OUT)/$$name.stdout.exp.norm"; \
+			sdact="$(MISC_OUT)/$$name.stdout.act.norm"; \
+			stddiff="$(MISC_OUT)/$$name.stdout.diff"; \
+			: > "$$stdlit"; : > "$$stdre"; : > "$$exact"; \
+			n=0; nb=0; \
+			while IFS= read -r raw || [ -n "$$raw" ]; do \
+				raw=$$(printf '%s' "$$raw" | sed 's/\r$$//'); \
+				line=$$(printf '%s' "$$raw" | sed 's/^[[:space:]]*//; s/[[:space:]]*$$//'); \
+				case "$$line" in ''|\#*) continue ;; esac; \
+				key=$${line%%:*}; \
+				key_up=$$(printf '%s' "$$key" | sed 's/[[:space:]]//g' | tr 'a-z' 'A-Z'); \
+				case "$$key_up" in \
+					STDOUT|STDOUT_LITERAL|STDOUT_CONTAINS|STDOUT_REGEX|STDOUT_RE) \
+						want=$${line#*:}; \
+						want=$$(printf '%s' "$$want" | sed 's/^[[:space:]]*//; s/[[:space:]]*$$//'); \
+						[ -n "$$want" ] || continue; \
+						case "$$key_up" in \
+							STDOUT_REGEX|STDOUT_RE) printf '%s\n' "$$want" >> "$$stdre" ;; \
+							*) printf '%s\n' "$$want" >> "$$stdlit" ;; \
+						esac; \
+						n=$$((n+1)); continue ;; \
+				esac; \
+				printf '%s\n' "$$raw" >> "$$exact"; nb=$$((nb+1)); \
+			done < "$$exp"; \
+			exact_mode=0; \
+			if [ "$(MISC_STDOUT_EXACT)" = 1 ] || \
+			   { [ "$(MISC_STDOUT_EXACT)" != 0 ] && [ "$$n" -eq 0 ]; }; then \
+				exact_mode=1; \
+			fi; \
+			if [ "$$exact_mode" = 1 ]; then \
+				if [ "$$nb" -eq 0 ]; then \
+					echo "FAIL: $$tir (no expected stdout lines in $$exp)"; exit 1; \
+				fi; \
+				echo "    .exp: exact-output mode ($$nb line(s))"; \
+			else \
+				if [ "$$n" -eq 0 ]; then \
+					echo "FAIL: $$tir (no STDOUT: expectations in $$exp; use MISC_STDOUT_EXACT=1 for exact output)"; exit 1; \
+				fi; \
+				echo "    .exp: $$n stdout expectation(s)"; \
+				[ "$$nb" -eq 0 ] || echo "       note: $$nb non-directive line(s) ignored (STDOUT: mode)"; \
+			fi; \
+			rm -rf "$$scratch"; mkdir -p "$$scratch"; \
+			if ! cp -f "$$tir" "$$scratch/" 2> "$(MISC_OUT)/$$name.cp.err"; then \
+				echo "FAIL: $$tir (could not stage .tir into scratch)"; exit 1; \
+			fi; \
+			if ! $(TCG_MAPPER) $(MISC_MAPPER_FLAGS) "$$scratch/$$name.tir" > "$(MISC_OUT)/$$name.mapper.out" 2> "$(MISC_OUT)/$$name.mapper.err"; then \
+				echo "FAIL: $$tir (tcg_mapper - see $(MISC_OUT)/$$name.mapper.err)"; \
+				tail -n 20 "$(MISC_OUT)/$$name.mapper.err"; exit 1; \
+			fi; \
+			if ! $(MISC_LINK_OBJ) "$$scratch" > "$(MISC_OUT)/$$name.link.out" 2> "$(MISC_OUT)/$$name.link.err"; then \
+				echo "FAIL: $$tir (native_link_obj.pl - see $(MISC_OUT)/$$name.link.err)"; \
+				tail -n 20 "$(MISC_OUT)/$$name.link.err"; exit 1; \
+			fi; \
+			if ! cp -f "$(MISC_EXAMPLE)" "$$scratch/" 2> "$(MISC_OUT)/$$name.example.err"; then \
+				echo "FAIL: $$tir (could not stage example)"; exit 1; \
+			fi; \
+			pre="$$scratch/$(HELPER_AOT_PRE)"; \
+			if [ ! -f "$$pre" ]; then \
+				echo "FAIL: $$tir (native_link_obj.pl did not produce $$pre)"; \
+				echo "       files in scratch:"; ls -l "$$scratch"; \
+				tail -n 20 "$(MISC_OUT)/$$name.link.err"; exit 1; \
+			fi; \
+			if ! $(MISC_ELF_ADD_MAPS) "$$pre" -o "$$scratch/$(HELPER_AOT_IMAGE)" > "$(MISC_OUT)/$$name.maps.out" 2> "$(MISC_OUT)/$$name.maps.err"; then \
+				echo "FAIL: $$tir (elf_add_maps - see $(MISC_OUT)/$$name.maps.err)"; \
+				tail -n 20 "$(MISC_OUT)/$$name.maps.err"; exit 1; \
+			fi; \
+			if [ ! -f "$$scratch/$(HELPER_AOT_IMAGE)" ]; then \
+				echo "FAIL: $$tir (elf_add_maps did not produce $(HELPER_AOT_IMAGE))"; \
+				tail -n 20 "$(MISC_OUT)/$$name.maps.err"; exit 1; \
+			fi; \
+			log="$$scratch/aot.log"; \
+			qrc=0; \
+			$$qemu_prefix $(MISC_QEMU) -d aot -D "$$log" $$qemu_plugin_args "$$scratch/example" > "$$stdout" 2> "$$stderr" || qrc=$$?; \
+			echo "$$qrc" > "$(MISC_OUT)/$$name.qemu.exitcode"; \
+			if [ "$$qrc" -ne 0 ] && [ "$(MISC_QEMU_STRICT)" = 1 ]; then \
+				echo "FAIL: $$tir (qemu-x86_64 exited $$qrc - see $$stderr)"; \
+				tail -n 20 "$$stderr"; exit 1; \
+			fi; \
+			if [ "$$qrc" -ne 0 ]; then \
+				echo "       note: qemu-x86_64 exited $$qrc (guest status); judging by $$exp, not by process status"; \
+			fi; \
+			if [ "$$exact_mode" = 1 ]; then \
+				awk -v dropblank='$(MISC_DROP_BLANK_FLAG)' '{sub(/\r$$/,""); sub(/[ \t]+$$/,""); lines[NR]=$$0} END{last=NR; while(last>0 && lines[last]=="") last--; for(i=1;i<=last;i++){if(dropblank!="1" || lines[i]!="") print lines[i]}}' "$$exact" > "$$stdexp"; \
+				awk -v dropblank='$(MISC_DROP_BLANK_FLAG)' '{sub(/\r$$/,""); sub(/[ \t]+$$/,""); lines[NR]=$$0} END{last=NR; while(last>0 && lines[last]=="") last--; for(i=1;i<=last;i++){if(dropblank!="1" || lines[i]!="") print lines[i]}}' "$$stdout" > "$$sdact"; \
+				if ! diff -u "$$stdexp" "$$sdact" > "$$stddiff"; then \
+					echo "FAIL: $$tir (qemu stdout differs from $$exp)"; \
+					cat "$$stddiff"; \
+					echo "       qemu stderr tail:"; tail -n 20 "$$stderr"; \
+					exit 1; \
+				fi; \
+				echo "PASS: $$tir"; \
+				exit 0; \
+			fi; \
+			: > "$$stdexp"; : > "$$sdact"; \
+			while IFS= read -r want || [ -n "$$want" ]; do \
+				[ -n "$$want" ] || continue; \
+				printf 'literal: %s\n' "$$want" >> "$$stdexp"; \
+				if grep -F -q -- "$$want" "$$stdout"; then \
+					printf 'literal: %s\n' "$$want" >> "$$sdact"; \
+				else \
+					printf 'literal: <MISSING> %s\n' "$$want" >> "$$sdact"; \
+				fi; \
+			done < "$$stdlit"; \
+			while IFS= read -r want || [ -n "$$want" ]; do \
+				[ -n "$$want" ] || continue; \
+				printf 'regex: %s\n' "$$want" >> "$$stdexp"; \
+				if grep -E -q -- "$$want" "$$stdout"; then \
+					printf 'regex: %s\n' "$$want" >> "$$sdact"; \
+				else \
+					printf 'regex: <MISSING> %s\n' "$$want" >> "$$sdact"; \
+				fi; \
+			done < "$$stdre"; \
+			if ! diff -u "$$stdexp" "$$sdact" > "$$stddiff"; then \
+				echo "FAIL: $$tir (stdout expectation not found)"; \
+				cat "$$stddiff"; \
+				echo "       qemu stdout tail:"; tail -n 20 "$$stdout"; \
+				echo "       qemu stderr tail:"; tail -n 20 "$$stderr"; \
+				exit 1; \
+			fi; \
+			echo "PASS: $$tir"; \
+			exit 0 \
+		); \
+		crc=$$?; \
+		case "$$crc" in \
+			0) pass=$$((pass+1)) ;; \
+			2) skip=$$((skip+1)) ;; \
+			*) fail=$$((fail+1)) ;; \
+		esac; \
+	done; \
+	echo "-------------------------------------------------------------------"; \
+	echo "tests/misc [$(TEST_ARCH)]: $$pass passed, $$fail failed, $$skip skipped"; \
+	[ "$$fail" -eq 0 ]
+
+# ============================================================================
 # Sanitizers
 #
 #   make test-san                    # all suites, AddressSanitizer + UBSan
@@ -2216,9 +2521,10 @@ test-san: check-san $(SAN_MAPPER) $(SAN_PRINTER)
 	ONLY='$(ONLY)' TEST_ARCH='$(TEST_ARCH)' REPEAT='$(REPEAT)' \
 	test
 
-# Default: run all four suites against the plain binaries.
-# Suite 4 skips itself (rc=0) when its external QEMU/AOT tools are absent.
-test: test-expand-tcg-ir test-llvm-ir test-asm test-helper
+# Default: run all five suites against the plain binaries.
+# Suites 4 and 5 skip themselves (rc=0) when their external QEMU/AOT tools
+# are absent.
+test: test-expand-tcg-ir test-llvm-ir test-asm test-helper test-misc
 
 # ============================================================================
 # Source coverage
@@ -2357,6 +2663,7 @@ coverage-open: coverage-report
 	test-expand-tcg-ir-update \
 	test-asm test-asm-update test-asm-san \
 	test-helper $(HELPER_CASE_GOALS) \
+	test-misc \
 	coverage cov-build cov-run cov-reset coverage-report coverage-open \
 	clean clean-all clean-local clean-qemu-source clean-template \
 	qemu-cpu-sizes qemu-cpu-sizes-distance check-qemu-cpu-size-build \

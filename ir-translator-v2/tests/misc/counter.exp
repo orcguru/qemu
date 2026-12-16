@@ -1,0 +1,13 @@
+CPUState Dumper plugin installed
+Registered vCPU exit callback
+=== Plugin Exit Summary ===
+Final CPUState available
+  Plugin Statistics:
+    x86_bb: 2
+    x86_inst: 5
+    call_default: 2
+    call_qemuaot: 5
+D   helper_syscall: 1
+D   helper_dump_registers: 1
+Q   helper_addpd_xmm: 1
+===========================

@@ -938,6 +938,10 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
             call_args[arg_cnt++] = arg;
         }
     }
+    if (get_counter_setting()) {
+        uint64_t call_qemuaot_pos = DISTANCE_FROM_COUNTER_CALL_QEMUAOT_TO_ENV;
+        update_counter(LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT)), &call_qemuaot_pos, 1, 1, prefix);
+    }
     LLVMValueRef call_inst = BUILD_CALL2(builder, f_type, loaded_fn, call_args, arg_cnt, u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? assemble_name_2(&var_name[0], sizeof(var_name), prefix, "cr") : "");
     if (is_tail) {
         LLVMSetTailCall(call_inst, 1);
@@ -996,15 +1000,10 @@ void translate_call_default(LLVMBuilderRef builder, LLVMValueRef F, FuncInstrLis
         }
     }
     if (get_counter_setting()) {
-        LLVMValueRef counters_helper_default_off = LLVMConstInt(LLVMInt64Type(), (QEMU_OFFSETOF_ENV_IN_ARCHCPU - DISTANCE_FROM_COUNTERS_HELPER_DEFAULT_TO_ENV), 0);
-        LLVMValueRef counters_helper_default = LLVMBuildGEP2(builder, LLVMInt8Type(), LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT)), &counters_helper_default_off, 1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "counters_helper_default"));
-        LLVMValueRef counters_helper_default_ptr_val = build_load_with_alignment(builder, get_llvm_type(LLVMInt64), counters_helper_default, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "counters_helper_default_ptr_val"), 8, CPU_TAG);
-        LLVMValueRef counters_helper_default_ptr = LLVMBuildIntToPtr(builder, counters_helper_default_ptr_val, LLVMPointerType(get_llvm_type(LLVMInt64), 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "counters_helper_default_ptr"));
-        LLVMValueRef helper_counter_idx = LLVMConstInt(LLVMInt64Type(), helper_name_hash(h == helper_memset ? "memset" : helper_str[h]), 0);
-        LLVMValueRef helper_counter = LLVMBuildGEP2(builder, get_llvm_type(LLVMInt64), counters_helper_default_ptr, &helper_counter_idx, 1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "counters_helper_default"));
-        LLVMValueRef helper_counter_val = build_load_with_alignment(builder, get_llvm_type(LLVMInt64), helper_counter, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val"), 8, CPU_TAG);
-        helper_counter_val = LLVMBuildAdd(builder, helper_counter_val, LLVMConstInt(LLVMInt64Type(), 1, 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "add"));
-        build_store_with_alignment(builder, helper_counter_val, helper_counter, 8, CPU_TAG);
+        uint64_t pos[] = {DISTANCE_FROM_COUNTERS_HELPER_DEFAULT_TO_ENV, helper_name_hash(h == helper_memset ? "memset" : helper_str[h])};
+        update_counter(LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT)), &pos[0], sizeof(pos)/sizeof(pos[0]), 1, prefix);
+        uint64_t call_default_pos = DISTANCE_FROM_COUNTER_CALL_DEFAULT_TO_ENV;
+        update_counter(LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT)), &call_default_pos, 1, 1, prefix);
     }
     setup_env_for_stack_switch(builder, stack, prefix);
     LLVMValueRef call_inst = BUILD_CALL2(builder, LLVMGlobalGetValueType(TF), TF, call_args, arg_cnt, u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? assemble_name_2(&var_name[0], sizeof(var_name), prefix, "cr") : "");
@@ -1246,7 +1245,7 @@ static void print_instr(const UnifiedInstr *u, SBuf *b) {
             translate_binary_intrinsic(builder, stack, u, &prefix[0], intrinsic);   \
             break
 
-int translate_batch(LLVMModuleRef module, LLVMBuilderRef builder, LLVMValueRef F, StackAlloca *stack, FuncInstrList *f) {
+int translate_batch(LLVMModuleRef module, LLVMBuilderRef builder, LLVMValueRef F, StackAlloca *stack, FuncInstrList *f, bool x86_bb_head) {
     int rc = 0;
     int idx = 0;
     char prefix[32] = {0};
@@ -1267,6 +1266,10 @@ int translate_batch(LLVMModuleRef module, LLVMBuilderRef builder, LLVMValueRef F
         sbuf_init(&b, &dump_instr_buf[0], sizeof(dump_instr_buf));
         print_instr(u, &b);
         tcg_tag_begin(&tag, idx, "%s", &dump_instr_buf[0]);
+        if (x86_bb_head && u == f->head && get_counter_setting()) {
+            uint64_t x86_bb_pos = DISTANCE_FROM_COUNTER_X86_BB_TO_ENV;
+            update_counter(LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT)), &x86_bb_pos, 1, 1, prefix);
+        }
         switch (u->opc) {
             CASE(addco_i32, translate_addco_subbo);
             CASE(addco_i64, translate_addco_subbo);
@@ -1458,6 +1461,13 @@ int translate_batch(LLVMModuleRef module, LLVMBuilderRef builder, LLVMValueRef F
                 translate_call_default(builder, F, f, stack, u, &prefix[0], false);
                 break;
             CASE(discard, translate_discard);
+            case x86_inst_cnt:
+                assert(u->operand_count > 0 && u->operands[0].kind == OP_IMM);
+                if (get_counter_setting()) {
+                    uint64_t x86_inst_pos = DISTANCE_FROM_COUNTER_X86_INST_TO_ENV;
+                    update_counter(LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT)), &x86_inst_pos, 1, u->operands[0].imm.val, prefix);
+                }
+                break;
             default: assert(0);
         }
         tcg_tag_end(&tag);

@@ -399,6 +399,22 @@ LLVMTypeRef get_llvm_scalable_vector_type(LLVMType type) {
     return ty;
 }
 
+void update_counter(LLVMValueRef cpu, uint64_t *pos_info, int pos_cnt, int val, const char *prefix) {
+    assert(pos_cnt > 0);
+    char var_name[32] = {0};
+    LLVMValueRef counter_pos = LLVMConstInt(LLVMInt64Type(), (QEMU_OFFSETOF_ENV_IN_ARCHCPU - pos_info[0]), 0);
+    LLVMValueRef counter_ptr = LLVMBuildGEP2(g_builder, LLVMInt8Type(), cpu, &counter_pos, 1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "counter_ptr"));
+    if (pos_cnt > 1) {
+        counter_ptr = build_load_with_alignment(g_builder, get_llvm_type(LLVMInt64), counter_ptr, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "counters_array_ptr_val"), 8, CPU_TAG);
+        counter_ptr = LLVMBuildIntToPtr(g_builder, counter_ptr, LLVMPointerType(get_llvm_type(LLVMInt64), 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "counters_array_ptr"));
+        LLVMValueRef array_idx = LLVMConstInt(LLVMInt64Type(), pos_info[1], 0);
+        counter_ptr = LLVMBuildGEP2(g_builder, get_llvm_type(LLVMInt64), counter_ptr, &array_idx, 1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "array_elem_ptr"));
+    }
+    LLVMValueRef counter_val = build_load_with_alignment(g_builder, get_llvm_type(LLVMInt64), counter_ptr, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "counter_val"), 8, CPU_TAG);
+    counter_val = LLVMBuildAdd(g_builder, counter_val, LLVMConstInt(LLVMInt64Type(), val, 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "add"));
+    build_store_with_alignment(g_builder, counter_val, counter_ptr, 8, CPU_TAG);
+}
+
 LLVMValueRef create_intrinsic_declaration(const char *intrinsic_name, LLVMTypeRef ret_ty, LLVMTypeRef *arg_types, int cnt) {
     LLVMValueRef func = LLVMGetNamedFunction(g_module, intrinsic_name);
     if (!func) {
@@ -1152,7 +1168,7 @@ static void release_stack(StackAlloca *stack) {
     free(stack);
 }
 
-int translate_to_llvm_func(TcgContext *ctx, const char *name, FuncInstrList *f, int is_external) {
+int translate_to_llvm_func(TcgContext *ctx, const char *name, FuncInstrList *f, int is_external, bool x86_bb_head) {
     int rc = 0;
     LLVMValueRef F = NULL;
     // FIXME: setup g_ctx for get_func_name/get_or_add_func_with_qemuaot_cc
@@ -1170,7 +1186,7 @@ int translate_to_llvm_func(TcgContext *ctx, const char *name, FuncInstrList *f, 
     LLVMPositionBuilderAtEnd(g_builder, entry);
     StackAlloca *stack = setup_stack(ctx, F, f);
     // One-to-one mapping from TCG-ops to LLVM-IR
-    rc = translate_batch(g_module, g_builder, F, stack, f);
+    rc = translate_batch(g_module, g_builder, F, stack, f, x86_bb_head);
     g_ctx = NULL;
     release_stack(stack);
     return rc;
@@ -1208,7 +1224,8 @@ int handle_func(TcgContext *ctx, int is_external) {
             }
             func_name = &fhex_name[0];
         }
-        rc = translate_to_llvm_func(ctx, func_name, &(ctx->llvm_func_set.lists[i]), is_external);
+        rc = translate_to_llvm_func(ctx, func_name, &(ctx->llvm_func_set.lists[i]), is_external,
+                                    (!ctx->llvm_func_set.lists[i].trampoline_name[0]) && (i == 0));
     }
     return rc;
 }

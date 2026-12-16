@@ -207,6 +207,7 @@ const LLVMType opciosz[OPCODE_MAX][2] = {
     [usadd_vec] = SAME(LLVMInvalidType),
     [ussub_vec] = SAME(LLVMInvalidType),
     [xor_vec] = SAME(LLVMInvalidType),
+    [x86_inst_cnt] = {LLVMInt64, LLVMInvalidType},
 };
 
 const uint8_t opcmem_addr_nzidx[OPCODE_MAX] = {

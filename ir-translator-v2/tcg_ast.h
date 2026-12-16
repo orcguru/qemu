@@ -1400,6 +1400,7 @@ typedef enum __attribute__((packed)) {
     X(tail_call_default) \
     X(call_qemuaot)      \
     X(call_default)      \
+    X(x86_inst_cnt)      \
     X(OPCODE_MAX)
 
 typedef enum __attribute__((packed)) {

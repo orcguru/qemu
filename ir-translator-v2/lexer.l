@@ -1244,6 +1244,7 @@ remu_i64                        remu_i64
 ret                             ret
 rotl_i32                        rotl_i32
 rotl_i64                        rotl_i64
+x86_inst_cnt                    x86_inst_cnt
 rotli_vec                       rotli_vec
 rotls_vec                       rotls_vec
 rotlv_vec                       rotlv_vec
@@ -1671,6 +1672,7 @@ xsetbv                          xsetbv
 {discard}       { HANDLE_COLUMN; yylval->opc = discard; return OPCODE; }
 {rotl_i32}      { HANDLE_COLUMN; yylval->opc = rotl_i32; return OPCODE; }
 {rotl_i64}      { HANDLE_COLUMN; yylval->opc = rotl_i64; return OPCODE; }
+{x86_inst_cnt}  { HANDLE_COLUMN; yylval->opc = x86_inst_cnt; return OPCODE; }
 ","               { HANDLE_COLUMN; return COMMA; }
 ":"               { HANDLE_COLUMN; return COLON; }
 "+"               { HANDLE_COLUMN; return PLUS; }

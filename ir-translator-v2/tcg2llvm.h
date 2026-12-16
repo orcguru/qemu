@@ -8,6 +8,6 @@
 
 #define QEMUAOT_CC                  124
 
-int translate_batch(LLVMModuleRef module, LLVMBuilderRef builder, LLVMValueRef F, StackAlloca *stack, FuncInstrList *f);
+int translate_batch(LLVMModuleRef module, LLVMBuilderRef builder, LLVMValueRef F, StackAlloca *stack, FuncInstrList *f, bool x86_bb_head);
 
 #endif
