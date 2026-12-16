@@ -1146,6 +1146,10 @@ static StackAlloca *setup_stack(TcgContext *ctx, LLVMValueRef F, FuncInstrList *
 }
 
 void start_llvm_bb(LLVMBasicBlockRef bb, StackAlloca *stack) {
+    LLVMBasicBlockRef current_bb = LLVMGetInsertBlock(g_builder);
+    if (LLVMGetFirstInstruction(current_bb) == NULL) {
+        LLVMBuildBr(g_builder, bb);
+    }
     LLVMPositionBuilderAtEnd(g_builder, bb);
 }
 

@@ -1,0 +1,49 @@
+XMM0:$0x360
+XMM1:$0x3a0
+XMM2:$0x3e0
+XMM3:$0x420
+XMM4:$0x460
+XMM5:$0x4a0
+XMM6:$0x4e0
+XMM7:$0x520
+XMM8:$0x560
+XMM9:$0x5a0
+XMM10:$0x5e0
+XMM11:$0x620
+XMM12:$0x660
+XMM13:$0x6a0
+XMM14:$0x6e0
+XMM15:$0x720
+XMM_t0:$0xb60
+
+EXTERNAL:$0x379:
+ x86_inst_cnt $0x1
+ mov_i64 loc0,rax
+ ld32s_i64 loc6,env,$0xac
+ shl_i64 loc6,loc6,$0x2
+ brcond_i64 rcx,$0xffffffffffffffff,tsteq,$L2
+ add_i64 loc8,rcx,$0xffffffffffffffff
+ brcond_i64 loc8,$0xffffffffffffffff,tsteq,$L0
+ set_label $L1
+ mov_i64 loc2,rdi
+ mb seq:rw+ww
+ qemu_st_i64 loc0,loc2,un+leul,2
+ add_i64 rdi,rdi,loc6
+ mov_i64 rcx,loc8
+ add_i64 loc8,loc8,$0xffffffffffffffff
+ brcond_i64 loc8,$0xffff,tstne,$L1
+ brcond_i64 loc8,$0xffffffffffffffff,tsteq,$L0
+ ld_i64 loc11,env,$0x88
+ or_i64 loc11,loc11,$0x10000
+ st_i64 loc11,env,$0x88
+ jmp_direct $0x379
+ set_label $L0
+ mov_i64 loc2,rdi
+ mb seq:rw+ww
+ qemu_st_i64 loc0,loc2,un+leul,2
+ add_i64 rdi,rdi,loc6
+ mov_i64 rcx,loc8
+ set_label $L2
+ add_i64 rip,rip,$0x2
+ jmp_direct $0x37b
+
