@@ -911,23 +911,26 @@ LLVMValueRef get_or_add_helper_with_qemuaot_cc(HelperType h, const UnifiedInstr 
     if (!F) {
         if (h == helper_jmp_ind) {
             // helper_jmp_ind is defined in QEMU-runtime
-            LLVMTypeRef arg_types[XREG_MAX + 2 * XMM_COUNT + 1/*CPU*/ + MAX_ADDED_ARGS] = {NULL};
-            int arg_cnt = 0;
-            for (int i = 0; i < XREG_MAX; ++i) {
-                arg_types[arg_cnt++] = get_llvm_type(qemuaot_default_param_type[i]);
+            F = LLVMGetNamedFunction(g_module, "helper_jmp_ind");
+            if (!F) {
+                LLVMTypeRef arg_types[XREG_MAX + 2 * XMM_COUNT + 1/*CPU*/ + MAX_ADDED_ARGS] = {NULL};
+                int arg_cnt = 0;
+                for (int i = 0; i < XREG_MAX; ++i) {
+                    arg_types[arg_cnt++] = get_llvm_type(qemuaot_default_param_type[i]);
+                }
+                for (int i = XREG_MAX; i < (XREG_MAX + 2 * XMM_COUNT); ++i) {
+                    arg_types[arg_cnt++] = clang_use_scalable_vector_for_arch() ?
+                      get_llvm_scalable_vector_type(qemuaot_default_param_type[i]) :
+                      get_llvm_fixed_vector_type(qemuaot_default_param_type[i]);
+                }
+                arg_types[arg_cnt++] = LLVMPointerTypeInContext(LLVMGetModuleContext(g_module), 0);
+                arg_cnt = setup_helper_template_arg_type(arg_types, arg_cnt, h);
+                LLVMTypeRef f_type = LLVMFunctionType(LLVMVoidType(), arg_types, arg_cnt, 0);
+                F = LLVMAddFunction(g_module, helper_str[h], f_type);
+                LLVMAddAttributeAtIndex(F, -1, g_attr_target_features);
+                LLVMAddAttributeAtIndex(F, -1, g_attr_nounwind);
+                LLVMSetFunctionCallConv(F, QEMUAOT_CC);
             }
-            for (int i = XREG_MAX; i < (XREG_MAX + 2 * XMM_COUNT); ++i) {
-                arg_types[arg_cnt++] = clang_use_scalable_vector_for_arch() ?
-                  get_llvm_scalable_vector_type(qemuaot_default_param_type[i]) :
-                  get_llvm_fixed_vector_type(qemuaot_default_param_type[i]);
-            }
-            arg_types[arg_cnt++] = LLVMPointerTypeInContext(LLVMGetModuleContext(g_module), 0);
-            arg_cnt = setup_helper_template_arg_type(arg_types, arg_cnt, h);
-            LLVMTypeRef f_type = LLVMFunctionType(LLVMVoidType(), arg_types, arg_cnt, 0);
-            F = LLVMAddFunction(g_module, helper_str[h], f_type);
-            LLVMAddAttributeAtIndex(F, -1, g_attr_target_features);
-            LLVMAddAttributeAtIndex(F, -1, g_attr_nounwind);
-            LLVMSetFunctionCallConv(F, QEMUAOT_CC);
             return F;
         }
         SBuf bm;
