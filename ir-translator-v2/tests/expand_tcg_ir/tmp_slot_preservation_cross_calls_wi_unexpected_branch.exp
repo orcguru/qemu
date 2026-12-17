@@ -26,6 +26,7 @@ tail_call_qemuaot t22,t7,t23 VEC_ARGS:
 
 FUNC:0 N2
 mov_i64 [t0],__last_arg__
+br L0
 set_label L0
 mov_i64 [t5],t0
 mov_i64 [t0],0x0

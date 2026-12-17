@@ -685,9 +685,10 @@ static void emulate_control_flow(TcgContext *ctx,
                     break;
                 }
             }
-            // If the last instruction is not end of control flow, add br
-            if (list->tail && !is_instr_end_of_control_flow(list->tail) &&
-                !(list->tail->opc == br || list->tail->opc == brcond_i64 || list->tail->opc == brcond_i32)) {
+            // If the last instruction is not end of control flow or
+            // the set_label is the first one, add br
+            if (!list->tail || (list->tail && !is_instr_end_of_control_flow(list->tail) &&
+                !(list->tail->opc == br || list->tail->opc == brcond_i64 || list->tail->opc == brcond_i32))) {
                 UnifiedInstr *u = clone_instr_optional_operands(cur, 0);
                 u->opc = br;
                 func_list_append(list, u);
