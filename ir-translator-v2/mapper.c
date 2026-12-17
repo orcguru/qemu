@@ -1394,7 +1394,6 @@ static int check_always_inline_status(LLVMValueRef F) {
     }
     LLVMUseRef use = LLVMGetFirstUse(F);
     if (!use) {
-        printf("Function '%s' with always_inline has no use - likely inlined\n", LLVMGetValueName(F));
         return 1;
     }
     return 0;

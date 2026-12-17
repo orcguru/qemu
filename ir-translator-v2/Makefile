@@ -22,22 +22,9 @@ else ifeq ($(ARCH_HOST), riscv64)
 endif
 
 # ============================================================================
-# QEMU TCG preprocessed-file collection
-#
-# Required variable:
-#   QEMU_TOP   - path to the QEMU source tree (e.g. /path/to/qemu-runtime)
-#
-# Optional variables:
 #   QEMU_BUILD - build directory (default: $(QEMU_TOP)/build)
-#   QEMU_CC    - C compiler to use (default: clang)
-#   QEMU_TARGET_LIST - target list (default: x86_64-linux-user)
-#   QEMU_FPU_AES_SRC   - crypto/aes.c, appended to fpu_helper.c before the fpu
-#                        preprocessed file is collected
 #                        (default: $(QEMU_TOP)/crypto/aes.c)
-#   QEMU_FPU_CLMUL_SRC - crypto/clmul.c, appended right after aes.c
 #                        (default: $(QEMU_TOP)/crypto/clmul.c)
-#
-# Examples:
 #   make qemu-preprocess QEMU_TOP=/home/felix/Github/qemu          # fpu_helper.c
 #   make qemu-preprocess-tcg-runtime QEMU_TOP=/home/felix/Github/qemu
 # ============================================================================
@@ -46,99 +33,49 @@ QEMU_BUILD ?= $(QEMU_TOP)/build
 QEMU_CC ?= clang
 QEMU_TARGET_LIST ?= x86_64-linux-user
 
-# ---------- fpu_helper.c (target i386) --------------------------------------
 QEMU_FPU_DIR := $(QEMU_TOP)/fpu
 QEMU_TCG_DIR := $(QEMU_TOP)/target/i386/tcg
 QEMU_FPU_HELPER := $(QEMU_TCG_DIR)/fpu_helper.c
 
-# Files we create / modify (used by clean to undo everything).
-# Evaluated at recipe time (not parse time) so QEMU_TOP set on the command
-# line is honored, and we never match QEMU's own .inc files.
 define COPIED_INCS
 $(foreach f,$(notdir $(wildcard $(QEMU_FPU_DIR)/*.inc)),$(QEMU_TCG_DIR)/$f)
 endef
 
-# Marker file recording that fpu_helper.c was assembled (for clean restoration)
 SOFTFLOAT_MARKER := $(QEMU_TCG_DIR)/.softfloat_prepended
 
-# These sources are APPENDED to fpu_helper.c (in this order) so their helper
-# bodies show up in the -E output collected for PREPROCESSED_OBJ_FPU.  Override
-# individually if your QEMU tree keeps them somewhere else.
 QEMU_FPU_AES_SRC   ?= $(QEMU_TOP)/crypto/aes.c
 QEMU_FPU_CLMUL_SRC ?= $(QEMU_TOP)/crypto/clmul.c
 
-# Every appended block is bracketed by its own sentinel, written INTO
-# fpu_helper.c.  Idempotence is therefore checked on the file content, not on a
-# marker file: a tree already preprocessed by an older Makefile still has
-# .softfloat_prepended but may be missing one of these blocks, which is exactly
-# the case we need to catch.
-#
-# IMPORTANT: the AES sentinel string must NOT be renamed.  Trees already
-# preprocessed with the previous Makefile contain that exact string; renaming
-# it would make us append aes.c a second time.
 FPU_AES_SENTINEL   := IR-TRANSLATOR-V2-AES-APPENDED
 FPU_CLMUL_SENTINEL := IR-TRANSLATOR-V2-CLMUL-APPENDED
 
-# Each entry is '<sentinel>|<source path>', processed in order.  To append yet
 # another source: add a ?= variable above and one quoted entry here - no recipe
-# change needed.  ('|' is used as separator because paths never contain it.)
 FPU_APPEND_LIST := \
 	'$(FPU_AES_SENTINEL)|$(QEMU_FPU_AES_SRC)' \
 	'$(FPU_CLMUL_SENTINEL)|$(QEMU_FPU_CLMUL_SRC)'
 
-# Per-target object paths (relative to QEMU_BUILD)
 PREPROCESSED_OBJ_FPU       := libqemu-$(QEMU_TARGET_LIST).a.p/target_i386_tcg_fpu_helper.c.o
 PREPROCESSED_OBJ_TCG_RT    := libuser.a.p/accel_tcg_tcg-runtime.c.o
 PREPROCESSED_OBJ_CC_HELPER := libqemu-$(QEMU_TARGET_LIST).a.p/target_i386_tcg_cc_helper.c.o
 PREPROCESSED_OBJ_INT_HELPER := libqemu-$(QEMU_TARGET_LIST).a.p/target_i386_tcg_int_helper.c.o
 PREPROCESSED_OBJ_USER_EXEC  := libuser.a.p/accel_tcg_user-exec.c.o
 
-# Default (backward-compatible) preprocessed output
 PREPROCESSED_OBJ := $(PREPROCESSED_OBJ_FPU)
 PREPROCESSED_OUT := $(QEMU_BUILD)/$(PREPROCESSED_OBJ).E
 
-# Build-log captured from V=1 (contains the full clang command line)
 BUILD_LOG := $(QEMU_BUILD)/fpu_helper_build.log
 
 # ----------------------------------------------------------------------------
 # Makefile name to pass to recursive $(MAKE) calls (test-san, cov-run, ...).
 # MAKEFILE_LIST also contains every -include'd .d file, so $(lastword ...) is
-# NOT safe here: it would resolve to a dependency file instead of this
-# Makefile.  The top-level makefile is always the FIRST entry.
 # ----------------------------------------------------------------------------
 TOP_MAKEFILE := $(firstword $(MAKEFILE_LIST))
 
 # ----------------------------------------------------------------------------
-# Automatic header dependencies
-#
-# Every compile asks the compiler to record the headers that translation unit
-# really includes, into a <name>.d file sitting next to the <name>.o.  Those
-# .d files are -include'd at the bottom of this Makefile, which is what makes
-# a change to ANY header (tcg_ast.h, qemu_cpu_sizes.h, lexer.yy.h,
-# parser.tab.h, ...) rebuild exactly the objects that include it and relink
-# the affected binaries.  Hand-maintained "foo.o: foo.h" lines always rot, so
-# there are none.
-#
-#   -MMD  generate dependencies for user headers only (not system headers)
-#   -MP   emit a phony rule for each header, so deleting/renaming a header
-#         does NOT break the build with "No rule to make target 'xxx.h'"
-#   -MF   explicit .d path (works for .san/<san>/ and .cov/ objects too)
-#   -MT   the exact object name as the target of the generated rule
-#
-# This is a recursively-expanded variable, so $@ is resolved per recipe.
-# Override with DEPFLAGS= (empty) to disable dep generation entirely.
-#
-# qemu_cpu_sizes.h is generated on demand (see the rule below) and must exist
-# BEFORE any .c that #includes it is compiled - including on the very first
-# build, when no .d files exist yet, and under `make -j`.  It is therefore an
-# order-only prerequisite of every compile rule: make builds it first, but its
-# timestamp alone does not force a rebuild.  Actual content changes do force
-# one, via the .d files.  (`tcg_mapper` already lists it as a normal prereq.)
 # ----------------------------------------------------------------------------
 DEPFLAGS ?= -MMD -MP -MF $(@:.o=.d) -MT $@
 QEMU_CPU_SIZE_HDR := qemu_cpu_sizes.h
 
-# Object lists are shared by the native build and the sanitizer build.
 COMMON_OBJS  := parser.tab.o lexer.yy.o mapper_util.o helper_lookup.o \
 	util.o expander.o operand_static_types.o i386_cpu.o
 MAPPER_OBJS  := $(COMMON_OBJS) mapper.o tcg_llvm_tag.o tcg2llvm.o
@@ -164,11 +101,7 @@ lexer.yy.c lexer.yy.h: lexer.l
 parser.tab.c: parser.y
 	$(BISON) -d $^
 
-# `bison -d` writes parser.tab.c AND parser.tab.h together.  The .d files
-# will list parser.tab.h as a prerequisite of any object that includes it, so
 # make needs an explicit rule for the header too.  The test keeps this cheap:
-# when bison has already produced both files, do nothing; if only the .c is
-# present, regenerate from parser.y (also safe under parallel make).
 parser.tab.h: parser.tab.c
 	@test -f "$@" || $(BISON) -d parser.y
 
@@ -176,58 +109,11 @@ helper_lookup.c: helpers.gperf
 	gperf -t -L ANSI-C -N lookup_helper $^ > helper_lookup.c
 
 # ----------------------------------------------------------------------------
-# DISTANCE_FROM_<MEMBER>_TO_ENV  (integer literals, emitted by
-# gen_qemu_sizes.py)
-#
-# For EVERY member of the QEMUAOT_AUX auxiliary struct at
-# CPUState.neg.qemuaot_aux, gen_qemu_sizes.py collects the byte distance from
-# that member to the start of CPUArchState (env), alongside the other
-# constants, using its existing mechanism (a tentative definition whose ELF
-# symbol size equals the value - no execution, so cross builds still work):
-#
-#   sizeof(CPUState) - offsetof(CPUState, neg.qemuaot_aux.<member>)
-#
-# Each is written into qemu_cpu_sizes.h as an INTEGER LITERAL:
-#   #define DISTANCE_FROM_COUNTERS_HELPER_DEFAULT_TO_ENV  <number>
-#   ...
-#   #define DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV     <number>
-#   #define DISTANCE_FROM_SSP_TO_ENV                     <number>  (legacy alias)
-# because the code that actually includes this header is built against a
-# DIFFERENT set of QEMU headers, where CPUState may be undeclared or laid out
-# differently.  A sizeof()/offsetof() expression would be wrong or would not
-# compile there; a literal also works in #if.
-#
-# Like every other constant in the header, they are computed for THIS native
-# machine from the QEMU build's own compile flags, which is why the header is
-# kept locally until `make clean`.  Refresh with:
 #   make qemu-cpu-sizes QEMU_CPU_SIZE_BUILD=/path/to/qemu-build
-# (gen_qemu_sizes.py accepts --aux-path=... / --aux-member=... /
-#  --no-aux-distance / --ssp-distance-field=... / --no-ssp-distance if a QEMU
-#  tree names the struct or its members differently; see GEN_SIZES_FLAGS.)
-#
-# The separate compile-and-run probe that used to live here was removed: it
-# could not reproduce the recorded compile command's cwd / -I paths and failed
-# with "qemu/osdep.h file not found".  Reusing the generator's own
-# compile_probe() (which swaps only the input and -o paths of an exact entry
-# from compile_commands.json) fixes that for good.
-#
-# Migration via `qemu-cpu-sizes-distance`: headers produced by an older
-# generator / Makefile are up to date from make's point of view, so their
-# recipe never runs.  This phony order-only prerequisite of every compile rule
-# runs on each make invocation, and prints a one-time hint when an existing
-# header lacks the literal macro.  It never needs QEMU_CPU_SIZE_BUILD, never
-# touches the header itself, and is a NO-OP (no mtime change, no rebuild from
-# the .d files) once the macro is present.  Order-only is what makes this safe:
-# a phony prerequisite forces ORDER but never marks .o / binaries out of date.
-#
-# `make templates` copies qemu_cpu_sizes.h into helper_templates/, so the
-# literal travels with the header automatically.
 # ----------------------------------------------------------------------------
 
-# Extra switches for gen_qemu_sizes.py, if a QEMU tree needs them.
 GEN_SIZES_FLAGS ?=
 
-# Migration / consistency hint (phony, see the explanation above).
 qemu-cpu-sizes-distance:
 	@if [ -f "$(QEMU_CPU_SIZE_HDR)" ] && \
 	   ! grep -Eq '^[[:space:]]*#[[:space:]]*define[[:space:]]+DISTANCE_FROM_SSP_TO_ENV[[:space:]]+[0-9]+' \
@@ -237,7 +123,6 @@ qemu-cpu-sizes-distance:
 	fi
 
 ifeq ($(wildcard qemu_cpu_sizes.h),)
-# Absent: pull in the sanity check so the failure message is a useful one.
  qemu_cpu_sizes.h: check-qemu-cpu-size-build
 endif
 
@@ -261,7 +146,6 @@ qemu_cpu_sizes.h:
 	python3 gen_qemu_sizes.py --build-dir $(QEMU_CPU_SIZE_BUILD) --target i386 --sse-status $(GEN_SIZES_FLAGS) --out qemu_cpu_sizes.h; \
 	echo "Generated qemu_cpu_sizes.h (kept until 'make clean')"
 
-# Force a refresh even though the header already exists.
 qemu-cpu-sizes: check-qemu-cpu-size-build
 	ninja -C $(QEMU_CPU_SIZE_BUILD) -t compdb > $(QEMU_CPU_SIZE_BUILD)/compile_commands.json
 	python3 gen_qemu_sizes.py --build-dir $(QEMU_CPU_SIZE_BUILD) --target i386 --sse-status $(GEN_SIZES_FLAGS) --out qemu_cpu_sizes.h
@@ -279,52 +163,38 @@ check-qemu-cpu-size-build:
 	fi
 
 # ============================================================================
-# QEMU TCG preprocessing targets
 # ============================================================================
 HELPER_TMPL_DIR  := collect_helper_templates
 
-# Convenience entry point: fpu_helper.c
-#   user-exec.c + softfloat.c are prepended, then crypto/aes.c and
-#   crypto/clmul.c are APPENDED, before its -E preprocessed file is collected.
 qemu-preprocess: check-qemu-top $(QEMU_BUILD)/Makefile copy-fpu-files prepare-fpu-helper capture-command-fpu preprocess-extract-fpu
 	@echo "==================================================================="
 	@echo "Preprocessed file ready: $(QEMU_BUILD)/$(PREPROCESSED_OBJ_FPU).E"
 	cp $(QEMU_BUILD)/$(PREPROCESSED_OBJ_FPU).E $(HELPER_TMPL_DIR)/
 	@echo "==================================================================="
 
-# Convenience entry point: accel/tcg/tcg-runtime.c
-# No .inc files copied, no source modification required.
 qemu-preprocess-tcg-runtime: check-qemu-top $(QEMU_BUILD)/Makefile capture-command-tcg-runtime preprocess-extract-tcg-runtime
 	@echo "==================================================================="
 	@echo "Preprocessed file ready: $(QEMU_BUILD)/$(PREPROCESSED_OBJ_TCG_RT).E"
 	cp $(QEMU_BUILD)/$(PREPROCESSED_OBJ_TCG_RT).E $(HELPER_TMPL_DIR)/
 	@echo "==================================================================="
 
-# Convenience entry point: target/i386/tcg/cc_helper.c
-# No .inc files copied, no source modification required.
 qemu-preprocess-cc-helper: check-qemu-top $(QEMU_BUILD)/Makefile capture-command-cc-helper preprocess-extract-cc-helper
 	@echo "==================================================================="
 	@echo "Preprocessed file ready: $(QEMU_BUILD)/$(PREPROCESSED_OBJ_CC_HELPER).E"
 	cp $(QEMU_BUILD)/$(PREPROCESSED_OBJ_CC_HELPER).E $(HELPER_TMPL_DIR)/
 	@echo "==================================================================="
 
-# Convenience entry point: target/i386/tcg/int_helper.c
-# No .inc files copied, no source modification required.
 qemu-preprocess-int-helper: check-qemu-top $(QEMU_BUILD)/Makefile capture-command-int-helper preprocess-extract-int-helper
 	@echo "==================================================================="
 	@echo "Preprocessed file ready: $(QEMU_BUILD)/$(PREPROCESSED_OBJ_INT_HELPER).E"
 	cp $(QEMU_BUILD)/$(PREPROCESSED_OBJ_INT_HELPER).E $(HELPER_TMPL_DIR)/
 	@echo "==================================================================="
 
-# Convenience entry point: accel/tcg/user-exec.c
-# No .inc files copied, no source modification required.
 qemu-preprocess-user-exec: check-qemu-top $(QEMU_BUILD)/Makefile capture-command-user-exec preprocess-extract-user-exec
 	@echo "==================================================================="
 	@echo "Preprocessed file ready: $(QEMU_BUILD)/$(PREPROCESSED_OBJ_USER_EXEC).E"
 	cp $(QEMU_BUILD)/$(PREPROCESSED_OBJ_USER_EXEC).E $(HELPER_TMPL_DIR)/
 	@echo "==================================================================="
-
-# --- 1. sanity check ---------------------------------------------------------
 
 check-qemu-top:
 	@if [ -z "$(QEMU_TOP)" ]; then \
@@ -361,9 +231,6 @@ check-qemu-top:
 		exit 1; \
 	fi
 
-# --- 2. copy fpu/*.inc into target/i386/tcg/ --------------------------------
-# (Only used by the fpu_helper.c target.)
-
 copy-fpu-files:
 	@mkdir -p $(QEMU_TCG_DIR)
 	@for inc in $(call COPIED_INCS); do \
@@ -372,27 +239,9 @@ copy-fpu-files:
 		echo "copied: $(QEMU_FPU_DIR)/$$base -> $$inc"; \
 	done
 
-# --- 3. assemble fpu_helper.c -------------------------------------------------
-# (Only used by the fpu_helper.c target / PREPROCESSED_OBJ_FPU.)
-#
-# One guarded step builds the file that is later passed through clang -E and
-# collected into collect_helper_templates/:
-#   1. prepend accel/tcg/user-exec.c + fpu/softfloat.c   (existing behaviour)
 #   2. APPEND $(QEMU_TOP)/crypto/aes.c
 #   3. APPEND $(QEMU_TOP)/crypto/clmul.c
-#
-# All operations are idempotent and reversible:
 #   * the prepend is guarded by $(SOFTFLOAT_MARKER),
-#   * each append is guarded by its own sentinel comment inside the file
-#     (FPU_APPEND_LIST), so a partially-upgraded tree gets only the missing
-#     blocks added,
-#   * clean-qemu-source restores fpu_helper.c.orig and removes the marker,
-#     which drops ALL appended blocks along with the prepend.
-#
-# Each append is built in a temp file and added with ONE `cat >>`, so an
-# interruption can never leave a half-written (but sentinel-tagged) block.
-# All sources are checked up-front, before the prepend, so a missing file
-# cannot leave a half-modified QEMU tree.
 prepare-fpu-helper:
 	@set -e; \
 	tmp=""; \
@@ -434,11 +283,7 @@ prepare-fpu-helper:
 	done; \
 	trap - EXIT
 
-# Backward-compatible name: `make prepend-softfloat` still works and now
-# performs both appends.
 prepend-softfloat: prepare-fpu-helper
-
-# --- 4. configure (shared) --------------------------------------------------
 
 $(QEMU_BUILD)/Makefile:
 	@echo "Creating build directory: $(QEMU_BUILD)"
@@ -450,8 +295,6 @@ $(QEMU_BUILD)/Makefile:
 			--enable-debug-tcg \
 			--enable-plugins \
 			--cc=$(QEMU_CC)
-
-# --- 4b. capture the compile command (per target) ----------------------------
 
 BUILD_LOG_FPU       := $(QEMU_BUILD)/fpu_helper_build.log
 BUILD_LOG_TCG_RT    := $(QEMU_BUILD)/tcg_runtime_build.log
@@ -484,32 +327,7 @@ capture-command-user-exec: $(QEMU_BUILD)/Makefile
 	@cd $(QEMU_BUILD) && \
 		( make V=1 ./$(PREPROCESSED_OBJ_USER_EXEC) 2>&1 || true ) | tee $(BUILD_LOG_USER_EXEC)
 
-# --- 5. transform the captured command into a clean -E preprocessing command
-#
-# The original build line ends with something like:
-#     -o PATH/foo.c.o -c PATH/foo.c
-# (possibly with a leading "[NN/NN]" ninja progress prefix).
-#
-# We want a *pure* preprocessor invocation:
-#     -o PATH/foo.c.o.E -E PATH/foo.c
-#
-# IMPORTANT: -E and -c are mutually exclusive. clang errors out with
-#   "argument unused during compilation: '-c'"
-# when both are present. So we must end up with exactly one "-E" and
-# NO "-c". The rewrite is intentionally idempotent, so it also handles
-# a log line that was already partially rewritten (e.g. "-o ...o.E -E -c").
-#
-# Three sed expressions, applied in order:
-#   1.  -c           -> -E           (pristine case)
-#   2.  -E -E        -> -E           (collapse the broken case)
-#   3.  -o PATH/.c.o[.E] -> -o PATH/.c.o.E  (rename the output; the leading
-#       space before "-o" ensures we only touch the real compile output, not
-#       unrelated flags like -MQ / -MF whose values also end in .c.o)
-#
-# Then run the resulting command from the build directory.
 
-# Base (private) script template. Instantiated per target by setting
-# _PP_OBJ and _PP_LOG before calling eval.
 define _PREPROCESS_SCRIPT
 set -e; \
 echo "Extracting clang command from $(_PP_LOG)"; \
@@ -545,7 +363,6 @@ else \
 fi
 endef
 
-# fpu_helper.c
 preprocess-extract-fpu: capture-command-fpu prepare-fpu-helper
 	@cd $(QEMU_BUILD) && \
 		_PP_LOG='$(BUILD_LOG_FPU)' _PP_OBJ='$(PREPROCESSED_OBJ_FPU)' \
@@ -566,49 +383,31 @@ echo "$$modified" > /tmp/cmd_after.txt; \
 eval "$$modified"; \
 [ -f "$$_PP_OBJ.E" ] && echo "SUCCESS: $$QEMU_BUILD/$$_PP_OBJ.E" || { echo "ERROR: .E not produced"; exit 1; }'
 
-# tcg-runtime.c
 preprocess-extract-tcg-runtime: capture-command-tcg-runtime
 	$(eval _PP_OBJ := $(PREPROCESSED_OBJ_TCG_RT))
 	$(eval _PP_LOG := $(BUILD_LOG_TCG_RT))
 	cd $(QEMU_BUILD) && $(_PREPROCESS_SCRIPT)
 
-# cc_helper.c
 preprocess-extract-cc-helper: capture-command-cc-helper
 	$(eval _PP_OBJ := $(PREPROCESSED_OBJ_CC_HELPER))
 	$(eval _PP_LOG := $(BUILD_LOG_CC))
 	cd $(QEMU_BUILD) && $(_PREPROCESS_SCRIPT)
 
-# int_helper.c
 preprocess-extract-int-helper: capture-command-int-helper
 	$(eval _PP_OBJ := $(PREPROCESSED_OBJ_INT_HELPER))
 	$(eval _PP_LOG := $(BUILD_LOG_INT))
 	cd $(QEMU_BUILD) && $(_PREPROCESS_SCRIPT)
 
-# user-exec.c
 preprocess-extract-user-exec: capture-command-user-exec
 	$(eval _PP_OBJ := $(PREPROCESSED_OBJ_USER_EXEC))
 	$(eval _PP_LOG := $(BUILD_LOG_USER_EXEC))
 	cd $(QEMU_BUILD) && $(_PREPROCESS_SCRIPT)
 
-# Backward-compatible generic targets (default to fpu_helper.c)
 $(BUILD_LOG): capture-command-fpu
 capture-command: capture-command-fpu
 preprocess-extract: preprocess-extract-fpu
 
 # ============================================================================
-# helper_templates: post-process every previously generated preprocessed file
-#
-# Pipeline (run in order, after one or more `qemu-preprocess*` runs):
-#   1. ensure ANTLR jar is present (download if missing)
-#   2. build the small Java extractor if its class is missing
-#   3. for each preprocessed file already in collect_helper_templates/:
-#        java Parse <file> > <file>.out 2> <file>.err
-#        extract_helper.pl <file> <file>.out
-#      (this creates a <file>.helper_templates/ folder per input)
-#   4. copy everything out of every *.helper_templates/ folder into helper_templates/
-#
-# ANTLR is only needed to turn the preprocessed source into parseable form;
-# the helper-template extraction itself is driven by extract_helper.pl.
 # ============================================================================
 
 HELPER_TMPL_PARSER := $(HELPER_TMPL_DIR)/parser
@@ -622,7 +421,6 @@ HELPER_TMPL_OUT  := helper_templates
 PP_GLOB          := $(wildcard $(HELPER_TMPL_DIR)/*.o.E)
 HT_DIRS          := $(patsubst %.o.E,%.o.E.helper_templates,$(PP_GLOB))
 
-# Step 1: download ANTLR jar (idempotent)
 $(ANTLR_JAR):
 	@mkdir -p "$(HELPER_TMPL_PARSER)"
 	@if [ -f "$(ANTLR_JAR)" ]; then \
@@ -634,7 +432,6 @@ $(ANTLR_JAR):
 			&& echo "Downloaded $(ANTLR_JAR) ($$(wc -c < $(ANTLR_JAR)) bytes)"; \
 	fi
 
-# Step 2: build the Java extractor (LoadCPP.class) if missing
 $(ANTLR_PARSE_CLASS): $(ANTLR_JAR)
 	@echo "Building Java extractor ($(ANTLR_PARSE_CLASS)) from *.g4 ..."
 	@cd "$(HELPER_TMPL_PARSER)" && \
@@ -642,8 +439,6 @@ $(ANTLR_PARSE_CLASS): $(ANTLR_JAR)
 		javac -cp ".:../../$(ANTLR_JAR)" *.java && \
 		echo "Java extractor built."
 
-# Step 3 + 4: process every preprocessed file, then merge folders into helper_templates/
-# Driven by the shell: per-file java parse + extract_helper.pl, then copy-up.
 templates: $(ANTLR_PARSE_CLASS) $(HELPER_TMPL_OUT)
 	@if [ -z "$(PP_GLOB)" ]; then \
 		echo "WARNING: no preprocessed files found under $(HELPER_TMPL_DIR)/"; \
@@ -680,15 +475,9 @@ $(HELPER_TMPL_OUT):
 	@mkdir -p "$(HELPER_TMPL_OUT)"
 
 # ============================================================================
-# Clean: undo ALL previous changes to QEMU source + remove intermediate files
 # ============================================================================
 clean: clean-qemu-source clean-local
 
-# Remove everything we added to the QEMU source tree.
-# IMPORTANT: only remove the .inc files that *we* copied (COPIED_INCS), never
-# QEMU's own .inc files that happen to live in the same directory.
-# Restores fpu_helper.c.orig (dropping the prepend and ALL appended blocks:
-# crypto/aes.c and crypto/clmul.c) and removes the marker.
 clean-qemu-source:
 	@if [ -n "$(QEMU_TOP)" ] && [ -d "$(QEMU_TOP)" ]; then \
 		echo "Undoing QEMU source modifications in $(QEMU_TOP) ..."; \
@@ -704,9 +493,6 @@ clean-qemu-source:
 		echo "QEMU_TOP not set or not a directory; skipping QEMU cleanup."; \
 	fi
 
-# Remove local build artifacts (original Makefile clean).
-# *.d are the auto-generated header dependency files; the ones under .san/
-# and .cov/ disappear with those directories on the previous line.
 clean-local:
 	rm -f *.o parser.tab.* lexer.yy.* tcg_mapper tcg_printer helper_lookup.c tests/expand_tcg_ir/*.out collect_helper_templates/*.E collect_helper_templates/*.E.out collect_helper_templates/*.E.err
 	rm -rf collect_helper_templates/*.o.E.helper_templates
@@ -714,42 +500,23 @@ clean-local:
 	rm -rf tests/translate_then_gen_asm_snippet/out
 	rm -rf tests/helper/out
 	rm -rf tests/misc/out
+	rm -rf tests/x86_64-linux-user/out
 	rm -rf .san .cov coverage
 	rm -f *.gcda *.gcno *.gcov *.d
 	rm -f tests/expand_tcg_ir/*.err tests/expand_tcg_ir/*.exp.tmp
 	rm -f tests/translate_to_llvm_ir/*.ll.tmp
 	rm -f qemu_cpu_sizes.h
-	# Leftovers from the old separate compile-and-run probe (harmless if absent).
 	rm -f qemu_cpu_sizes.distance* qemu_cpu_sizes.h.distance.tmp
 
 clean-template:
 	rm -f helper_templates/*
 
-# Alias preserved from original Makefile
 clean-all: clean clean-template
 
 # ============================================================================
-# Testing infrastructure
-#
-# Five suites:
-#   1. tests/expand_tcg_ir        -> tcg_printer, compared against .exp
-#   2. tests/translate_to_llvm_ir -> tcg_mapper + llvm_annotate.py, compared
-#      against a *host-arch specific* golden .ll file
-#   3. tests/translate_then_gen_asm_snippet
-#                                 -> tcg_mapper + opt + llc, compared against a
-#                                    *host-arch specific* golden .s file
-#   4. tests/helper               -> full AOT pipeline + qemu-x86_64, final
-#                                    register dump compared against .exp
-#   5. tests/misc                 -> same AOT pipeline with counters enabled,
-#                                    qemu-x86_64 stdout compared against .exp
-#
-# The suites normally run the plain binaries.  The *-san targets re-run them
-# against sanitizer-instrumented copies (see the "sanitizers" section below);
-# that is the supported way to hunt memory bugs on this tree.
 # ============================================================================
 
 # ----------------------------------------------------------------------------
-# Suite 1: tests/expand_tcg_ir (tcg_printer vs .exp)
 # ----------------------------------------------------------------------------
 TEST_DIR := tests/expand_tcg_ir
 TIR_FILES := $(wildcard $(TEST_DIR)/*.tir)
@@ -758,18 +525,12 @@ ifeq ($(TCG_PRINTER),)
 	TCG_PRINTER := ./tcg_printer
 endif
 
-# stderr routing for suite 1.
-#   native    -> merged into stdout (historic behaviour; some .exp files may
-#                legitimately contain diagnostics)
-#   sanitized -> kept apart, otherwise an ASan/MSan report would end up inside
-#                the very file that gets diffed against the golden .exp
 ifeq ($(EXPAND_STDERR),separate)
 EXPAND_ERRDEV = 2>"$$errlog"
 else
 EXPAND_ERRDEV = 2>&1
 endif
 
-# Optional subset filter, same idea as suite 2: make test-expand-tcg-ir ONLY=call
 ifeq ($(ONLY),)
 EXPAND_TIR_CASES := $(TIR_FILES)
 else
@@ -777,10 +538,6 @@ EXPAND_TIR_CASES := $(foreach f,$(TIR_FILES),\
 	$(if $(findstring $(ONLY),$(basename $(notdir $f))),$f))
 endif
 
-# Run tcg_printer over every .tir file and diff against .exp.
-# With REPEAT=N each case runs N times and runs 2..N are cross-checked against
-# run 1 - that is what catches a memory bug whose effect only shows up
-# "sometimes".
 test-expand-tcg-ir: $(TCG_PRINTER)
 	@rc=0; pass=0; fail=0; skip=0; unstable=0; \
 	runs=$(REPEAT); \
@@ -840,25 +597,8 @@ test-expand-tcg-ir: $(TCG_PRINTER)
 	echo "expand_tcg_ir: $$pass passed, $$fail failed, $$unstable unstable, $$skip without .exp (REPEAT=$$runs; fail/unstable counted per run)"; \
 	exit $$rc
 
-# (Re)generate the .exp goldens for suite 1.  Counterpart of
-# test-llvm-ir-update:
-#
 #   make test-expand-tcg-ir-update                 # all cases
 #   make test-expand-tcg-ir-update ONLY=call       # only names containing "call"
-#
-# Notes:
-#   * The per-case extra flags are read from the first line of the .tir when it
-#     starts with ';' - exactly like the run does - so the golden is produced
-#     from the very same command line that will later be diffed against it.
-#   * stderr is ALWAYS merged here (2>&1).  That matches the native run, which
-#     is what the committed .exp files are recorded from.  (The sanitizer run
-#     deliberately splits stderr and therefore cannot share these goldens; see
-#     the note in the sanitizers section.)
-#   * Output goes to a temp file and is only moved into place on success: a
-#     plain "> $$exp" would truncate the existing golden the moment the shell
-#     sets up the redirect, so a failing printer would destroy it.  A case that
-#     fails leaves its .exp byte-for-byte intact and makes the target exit
-#     non-zero, so a broken build can never silently re-record garbage.
 test-expand-tcg-ir-update: $(TCG_PRINTER)
 	@rc=0; updated=0; failed=0; \
 	for tir in $(EXPAND_TIR_CASES); do \
@@ -885,26 +625,7 @@ test-expand-tcg-ir-update: $(TCG_PRINTER)
 	exit $$rc
 
 # ----------------------------------------------------------------------------
-# Suite 2: tests/translate_to_llvm_ir
-#
-# Every case is a <name>.tir file.  The pipeline is:
-#
-#     ./tcg_mapper -d tests/translate_to_llvm_ir/<name>.tir   >  <name>.ll
-#     ./llvm_annotate.py -o <name>.annotate.ll  <name>.ll
-#
-# and the annotated IR is diffed against the golden file
-#
 #     tests/translate_to_llvm_ir/<name>.tir.$(TEST_ARCH).ll
-#     e.g.  load_store_stack.tir.aarch64.ll   on an aarch64 host
-#           load_store_stack.tir.riscv64.ll   on a riscv64  host
-#
-# The generated IR is host dependent (pointer size, host triplet, host
-# registers, ...), so each native machine keeps its own golden copy.  The arch
-# suffix defaults to the native architecture reported by `uname -m` and can be
-# overridden on the command line, e.g. to re-check a golden set belonging to
-# another machine.
-#
-# Handy invocations:
 #   make test                              # all four suites
 #   make test-llvm-ir                      # only the LLVM-IR suite
 #   make test-llvm-ir ONLY=load_store      # subset (substring of case name)
@@ -912,19 +633,12 @@ test-expand-tcg-ir-update: $(TCG_PRINTER)
 #   make test-llvm-ir-update               # (re)create goldens for THIS host
 #   make test-llvm-ir-update ONLY=load_store
 #   make test-llvm-ir LL_FILTER=           # compare byte-for-byte, no filtering
-#   (suite 3 has the same shape: make test-asm / test-asm-update)
 #   make test-expand-tcg-ir-update         # (re)create the .exp goldens
 #   make test-expand-tcg-ir-update ONLY=call
 #   make test REPEAT=5                     # each case 5x, catch flaky output
-#
 #   make test-san                          # same, under the sanitizer
 #   make test-san SAN=msan REPEAT=3
-#
-# Compiler provenance (the !llvm.ident / "clang version ..." string) is
-# neutralised before comparing, so rebuilding LLVM from a new commit does not
-# turn every case red.  See LL_FILTER below.  Set LL_FILTER= to compare raw.
 
-# Artifacts (kept for inspection, cleaned by `make clean`):
 #   tests/translate_to_llvm_ir/out/$(TEST_ARCH)/<name>.ll
 #   tests/translate_to_llvm_ir/out/$(TEST_ARCH)/<name>.annotate.ll       <- raw
 #   tests/translate_to_llvm_ir/out/$(TEST_ARCH)/<name>.annotate.norm.ll  <- compared
@@ -935,9 +649,6 @@ test-expand-tcg-ir-update: $(TCG_PRINTER)
 #   tests/translate_to_llvm_ir/out/$(TEST_ARCH)/<name>.annotate.err
 # ----------------------------------------------------------------------------
 
-# Host architecture used to pick the golden file.  Normalise the usual
-# aliases so that `arm64` (macOS) and `amd64` also land on a sensible suffix.
-# Override with:  make test-llvm-ir TEST_ARCH=riscv64
 ifeq ($(TEST_ARCH),)
 TEST_ARCH := $(ARCH_HOST)
 ifeq ($(TEST_ARCH),arm64)
@@ -956,31 +667,10 @@ LLVM_ANNOTATE ?= ./scripts/llvm_annotate.py
 PYTHON        ?= python3
 MAPPER_FLAGS  ?= -d
 
-# --- compiler-version normalisation -------------------------------------------
-# The generated IR carries the compiler provenance that produced it:
-#
-#     !llvm.ident = !{!0}
-#     !0 = !{!"clang version 21.0.0git (git@github.com:orcguru/llvm-project.git 11cd5d69de21c1a9991d6bdbc023e178d24ac98f)"}
-#
-# Rebuilding the same LLVM from a different commit changes that string (the
-# trailing git hash) even though nothing about the translation changed, so
-# every golden in this folder would "fail" for a reason that has nothing to do
-# with the test.  LL_FILTER rewrites those strings to a fixed placeholder
-# before the comparison happens.
-#
-# It is applied to BOTH sides of the diff, so:
-#   * goldens recorded before this existed (with a real version string) still
-#     compare fine, and
-#   * goldens recorded after it exist (already neutralised) also compare fine.
-#
-# The default only touches metadata strings that look like a compiler version.
-# Override to widen/narrow it, or set it empty to compare byte-for-byte:
 #   make test-llvm-ir LL_FILTER=
 #   make test-llvm-ir LL_FILTER='sed -E "s/!\"[^\"]*[Vv]ersion [^\"]*\"/!\"<COMPILER_VERSION>\"/g"'
-# The command takes one argument (the file) and writes to stdout.
 LL_FILTER ?= sed -E 's/!"[^"]*[Vv]ersion [^"]*"/!"<COMPILER_VERSION>"/g'
 
-# `cat` when no filter is requested, so the recipes below stay branch-free.
 ifeq ($(strip $(LL_FILTER)),)
 LL_NORMALIZE := cat
 else
@@ -991,7 +681,6 @@ ifeq ($(TCG_MAPPER),)
 	TCG_MAPPER := ./tcg_mapper
 endif
 
-# Optional subset filter: make test-llvm-ir ONLY=load_store_stack
 ifeq ($(ONLY),)
 LLVM_TIR_CASES := $(LLVM_TIR_FILES)
 else
@@ -999,10 +688,8 @@ LLVM_TIR_CASES := $(foreach f,$(LLVM_TIR_FILES),\
 	$(if $(findstring $(ONLY),$(basename $(notdir $f))),$f))
 endif
 
-# How many times each case is executed (run 2..N are diffed against run 1).
 REPEAT ?= 1
 
-# Run every translate_to_llvm_ir case and diff against the per-arch golden.
 test-llvm-ir: $(TCG_MAPPER)
 	@mkdir -p "$(LLVM_TIR_OUTDIR)"
 	@if [ -z "$(LLVM_TIR_CASES)" ]; then \
@@ -1091,17 +778,7 @@ test-llvm-ir: $(TCG_MAPPER)
 	fi; \
 	exit $$rc
 
-# (Re)generate the golden files for the *current* host architecture.
-# Run this on each native machine once, then commit
-# <name>.tir.<arch>.ll next to the .tir file.
-#
 # The golden is stored AFTER $(LL_NORMALIZE) has run, i.e. with the compiler
-# version string already neutralised.  That is what stops the whole folder from
-# churning on every compiler rebuild.  The comparison applies the same filter to
-# the golden again, which is a no-op on an already-neutralised file - so goldens
-# recorded before this filter existed keep working unchanged.
-#
-# Written via a temp file so a failing pipeline can never truncate a golden.
 test-llvm-ir-update: $(TCG_MAPPER)
 	@mkdir -p "$(LLVM_TIR_OUTDIR)"
 	@rc=0; updated=0; failed=0; \
@@ -1131,91 +808,32 @@ test-llvm-ir-update: $(TCG_MAPPER)
 
 # ----------------------------------------------------------------------------
 # Suite 3: tests/translate_then_gen_asm_snippet
-#
-# Every case is a <name>.tir file.  The pipeline is the full "translate then
-# let LLVM emit machine code" path:
-#
-#     ./tcg_mapper -d <name>.tir                       >  <name>.ll
-#     $(OPT)  -O2 <name>.ll                            -o <name>.ll.bc
-#     $(LLC)  -O2 <name>.ll.bc -filetype=asm           -o <name>.s
-#
-# and the resulting assembly is diffed against the golden file
-#
-#     tests/translate_then_gen_asm_snippet/<name>.tir.$(TEST_ARCH).s
-#     e.g.  example.tir.aarch64.s   on an aarch64 host
-#           example.tir.riscv64.s   on a riscv64  host
-#
-# Per-arch goldens are mandatory here (not just convenient): llc defaults to
-# the *host* target triple, so aarch64 and riscv64 produce genuinely different
-# instructions, and the object/register names also differ.  Same fallback as
-# suite 2: if <name>.tir.$(TEST_ARCH).s is missing, <name>.tir.s is used.
-#
-# Handy invocations:
-#   make test-asm                          # this suite only
-#   make test-asm ONLY=example             # subset (substring of case name)
-#   make test-asm TEST_ARCH=riscv64        # compare against another arch's copy
-#   make test-asm-update                   # (re)create goldens for THIS host
-#   make test-asm-update ONLY=example
-#   make test-asm REPEAT=3                 # catch non-deterministic output
-#   make test-asm-san                      # same, with an instrumented mapper
-#
-# Per-case llc flags (see "Things worth knowing" below):
-#   divs2_i64, divu2_i64, divs2_i64_sext run llc with --qemu-aot-env-reg=aot;
-#   override with e.g.  make test-asm LLC_EXTRA_divs2_i64=
-#
-# Things worth knowing before you commit goldens:
-#   * Assembly output is tied to the exact LLVM build in $(LLVM_PATH).  Bump
-#     LLVM and every .tir.<arch>.s needs regenerating - that is expected, not a
-#     regression.
-#   * llc defaults to the host triple and to that target's default CPU.  If you
-#     want a fixed target regardless of the machine, add it to LLC_FLAGS,
-#     e.g.  make test-asm LLC_FLAGS="-O2 -filetype=asm -mtriple=aarch64-linux-gnu"
-#   * Some cases need extra llc flags.  They are declared as
-#     LLC_EXTRA_<case> = <flags> (see below) and are applied by BOTH test-asm
-#     and test-asm-update, so a recorded golden always matches the command that
-#     will later be compared against it.  Changing a case's flags means
-#     re-recording that case's golden.
-#   * llc may emit a `.file "<path>"` directive naming the intermediate .bc.
-#     That path contains out/$(TEST_ARCH)/, i.e. it is already arch-scoped, so
-#     per-arch goldens compare cleanly.  If you would rather not have build
-#     paths in the goldens at all, set ASM_FILTER to a command that strips them;
-#     it is applied to both the update and the compare path.  Default: off.
-#
-# Artifacts (kept for inspection, cleaned by `make clean`):
-#   tests/translate_then_gen_asm_snippet/out/$(TEST_ARCH)/<name>.ll
-#   tests/translate_then_gen_asm_snippet/out/$(TEST_ARCH)/<name>.ll.bc
-#   tests/translate_then_gen_asm_snippet/out/$(TEST_ARCH)/<name>.s   <- compared
-#   tests/translate_then_gen_asm_snippet/out/$(TEST_ARCH)/<name>.run1.s
-#   tests/translate_then_gen_asm_snippet/out/$(TEST_ARCH)/<name>.diff
-#   tests/translate_then_gen_asm_snippet/out/$(TEST_ARCH)/<name>.{mapper,opt,llc}.err
+# For each <name>.tir: tcg_mapper -d -> <name>.ll, opt -O2 -> <name>.ll.bc,
+# llc -O2 -filetype=asm -> <name>.s, compared against
+# <name>.tir.$(TEST_ARCH).s (fallback <name>.tir.s). llc emits by HOST triple,
+# so goldens are arch-specific; `make test-asm-update` regenerates them.
+# Missing golden -> SKIP. Middle products/diffs/errs live in out/$(TEST_ARCH)/.
+# opt/llc default to $(LLVM_PATH)/bin/{opt,llc}; override OPT= LLC= and
+# OPT_FLAGS= LLC_FLAGS=. ASM_FILTER= (applied on BOTH sides) can strip
+# non-deterministic lines such as .file / .ident before the diff.
+# Extra llc flags are per-case: LLC_EXTRA_<casename> ?= ... (or LLC_EXTRA_ALL).
+# Changing a case's flag requires re-recording its golden.
+# ONLY=, TEST_ARCH=, REPEAT=, test-asm-san all work as in suite 2.
 # ----------------------------------------------------------------------------
 
 ASM_TIR_DIR    := tests/translate_then_gen_asm_snippet
 ASM_TIR_FILES  := $(sort $(wildcard $(ASM_TIR_DIR)/*.tir))
 ASM_TIR_OUTDIR := $(ASM_TIR_DIR)/out/$(TEST_ARCH)
 
-# LLVM tools.  They live next to llvm-config, so they follow LLVM_PATH (which
-# already switches between the aarch64 and riscv64 LLVM installs).
 OPT ?= $(LLVM_PATH)/bin/opt
 LLC ?= $(LLVM_PATH)/bin/llc
 
 OPT_FLAGS  ?= -O2
 LLC_FLAGS  ?= -O2 -filetype=asm --verify-machineinstrs -riscv-v-vector-bits-min=128 -riscv-v-vector-bits-max=256
 
-# Optional normalisation applied to the .s before comparing / recording.
-# Empty by default.  Example:
 #   make test-asm ASM_FILTER='sed -E "/^\s*\.file\s+\"/d"'
 ASM_FILTER ?=
 
-# --- per-case extra llc flags -------------------------------------------------
-# A few cases need llc invoked with extra flags.  Declare one variable per case
-# name (the .tir basename WITHOUT the .tir extension):
-#
-#     LLC_EXTRA_<case> = <flags>
-#
-# These three need the QEMU AOT environment register: without it llc does not
-# know which register holds the AOT runtime environment, so the generated
-# snippet is wrong for them.
 LLC_EXTRA_divs2_i64      ?= --qemu-aot-env-reg=aot
 LLC_EXTRA_divu2_i64      ?= --qemu-aot-env-reg=aot
 LLC_EXTRA_divs2_i64_sext ?= --qemu-aot-env-reg=aot
@@ -1238,36 +856,22 @@ LLC_EXTRA_rems_i64 ?= --qemu-aot-env-reg=aot
 LLC_EXTRA_remu_i32 ?= --qemu-aot-env-reg=aot
 LLC_EXTRA_remu_i64 ?= --qemu-aot-env-reg=aot
 
-# Flags added to EVERY case.  Empty by default.
 LLC_EXTRA_ALL ?=
 
-# To add another case, just declare its variable above - no other edit is
-# needed.  Override from the command line to experiment:
 #   make test-asm LLC_EXTRA_divs2_i64=
 #   make test-asm LLC_EXTRA_divs2_i64='--qemu-aot-env-reg=other'
 
-# Case names (basename without .tir) of every discovered case.
 ASM_CASE_NAMES := $(basename $(notdir $(ASM_TIR_FILES)))
-# ...and of those, only the ones that actually declared extra flags.  This list
-# is turned into the shell if-chain below that maps a name to its flags at run
 # time (the name is only known then, so it cannot be a plain $(...) lookup).
 ASM_LLC_EXTRA_CASES := $(foreach n,$(ASM_CASE_NAMES),$(if $(LLC_EXTRA_$(n)),$(n)))
 
-# Shell snippet: sets extra_llc for the case named by $name.  Expanded into
-# BOTH test-asm and test-asm-update, so recording and comparing can never drift
-# apart.
-#
-# It is built as a chain of `if [ "$name" = ... ]` rather than a shell `case`
-# on purpose: a `case` arm needs a literal `)` after the pattern, and inside
 # $(foreach ...) make would treat that paren as the one closing the foreach
 # (leaving the body as just $(n) and the flags empty).  The if-chain has no
-# bare parens, so nothing is ambiguous.
 define ASM_LLC_EXTRA_SH
 extra_llc="$(LLC_EXTRA_ALL)"; \
 $(foreach n,$(ASM_LLC_EXTRA_CASES),if [ "$$name" = "$(n)" ]; then extra_llc="$$extra_llc $(LLC_EXTRA_$(n))"; fi;)
 endef
 
-# Optional subset filter: make test-asm ONLY=example
 ifeq ($(ONLY),)
 ASM_TIR_CASES := $(ASM_TIR_FILES)
 else
@@ -1275,7 +879,6 @@ ASM_TIR_CASES := $(foreach f,$(ASM_TIR_FILES),\
 	$(if $(findstring $(ONLY),$(basename $(notdir $f))),$f))
 endif
 
-# Run the mapper -> opt -> llc pipeline and diff the .s against the golden.
 test-asm: $(TCG_MAPPER)
 	@mkdir -p "$(ASM_TIR_OUTDIR)"
 	@if [ -z "$(ASM_TIR_CASES)" ]; then \
@@ -1371,15 +974,8 @@ test-asm: $(TCG_MAPPER)
 	fi; \
 	exit $$rc
 
-# (Re)generate the .s goldens for the *current* host architecture.  Counterpart
-# of test-llvm-ir-update / test-expand-tcg-ir-update.
-#
 #   make test-asm-update                   # all cases
 #   make test-asm-update ONLY=example      # only names containing "example"
-#
-# Writes to a temp file and only moves it into place once the whole pipeline
-# succeeded, so a failing case can never truncate the golden it was about to
-# replace.  Failures are reported and make the target exit non-zero.
 test-asm-update: $(TCG_MAPPER)
 	@mkdir -p "$(ASM_TIR_OUTDIR)"
 	@rc=0; updated=0; failed=0; \
@@ -1417,208 +1013,84 @@ test-asm-update: $(TCG_MAPPER)
 	echo "translate_then_gen_asm_snippet update: $$updated updated, $$failed failed"; \
 	exit $$rc
 # ----------------------------------------------------------------------------
-# Suite 4: tests/helper  (end-to-end helper execution under qemu-x86_64)
-#
-# Every case is a <helper_name>.tir file plus a <helper_name>.exp file holding
-# either the expected final CPU state, or (for exception scenarios) one or more
-# expected QEMU stderr messages - or both.  The .exp results are stable over
-# time, so unlike the other suites there is deliberately NO *-update target
-# here.  See "stderr scenarios" below for the new .exp syntax.
-#
-# Per case, ITS OWN scratch directory is rebuilt from scratch and the full AOT
-# pipeline is run (exactly the manual sequence, with <name> substituted):
-#
-#     rm -rf tests/helper/out/scratch/<name>
-#     mkdir  tests/helper/out/scratch/<name>
-#     cp     tests/helper/<name>.tir tests/helper/out/scratch/<name>/
-#     ./tcg_mapper [--stress-exception=on] tests/helper/out/scratch/<name>/<name>.tir
-#     ./scripts/native_link_obj.pl tests/helper/out/scratch/<name>
-#     cp     tests/helper/example tests/helper/out/scratch/<name>
-#     ./tools/elf_add_maps tests/helper/out/scratch/<name>/example.aot.pre \
-#         -o tests/helper/out/scratch/<name>/example.aot
-#     stdbuf -o 0 -e 0 \
-#         qemu-x86_64 -d aot -D tests/helper/out/scratch/<name>/aot.log \
-#         -plugin <qemu-x86_64 folder>/contrib/plugins/libdump_cpustate.so \
-#         tests/helper/out/scratch/<name>/example
-#
-# The scratch directory is PER CASE, not one shared scratch/.  That is exactly
-# what makes concurrency safe: each case owns its .tir, example, example.aot
-# and aot.log.  The old single scratch/ directory was rm -rf'd by every case
-# and was the only thing that prevented running them in parallel.
-#
-# The AOT image is built in two stages: native_link_obj.pl leaves
-# example.aot.pre in scratch, then elf_add_maps reads that .pre file and writes
-# example.aot (the -o argument).  Both architectures now use the SAME command;
-# there is no longer any aarch64/riscv64-specific script in this suite.
-#
-# NOTES:
-#   * tcg_mapper is invoked WITHOUT -d here (unlike suites 2 and 3); the
-#     $(MAPPER_FLAGS) variable is deliberately NOT used by this suite.
-#   * tcg_mapper is invoked with -c BY DEFAULT (HELPER_MAPPER_FLAGS ?= -c).
-#     Override with HELPER_MAPPER_FLAGS= to drop it, or set any other flags.
-#     There are NO per-case flags: the env-reg pattern set and the per-case
-#     override machinery were removed as no longer needed.
-#   * STRESS_EXCEPTION=1 (or =on/yes/true) appends --stress-exception=on to
-#     EVERY case's tcg_mapper command, after HELPER_MAPPER_FLAGS.  It is off by
-#     default.  See the variable block below.
-#   * qemu-x86_64 now loads its own CPU-state dump plugin: -plugin
-#     <qemu-x86_64 folder>/contrib/plugins/libdump_cpustate.so.  The folder is
-#     derived from $(HELPER_QEMU), so overriding HELPER_QEMU=... picks the
-#     plugin from that same QEMU tree.  Override HELPER_QEMU_PLUGIN= to point
-#     elsewhere, or set it empty to disable -plugin entirely.  The .so is also
-#     checked by the prerequisite scan.  See the variable block below.
-#   * qemu-x86_64 is launched through `stdbuf -o 0 -e 0` so its stdout and
-#     stderr are unbuffered.  When redirected to files glibc buffers stdio, and
-#     a guest that dies abruptly (e.g. the SIGFPE exception scenarios) can take
-#     unflushed messages with it - the STDERR:/qemu: expectations and the
-#     <name>.qemu.err / .qemu.out captures would then miss them.  Set
-#     HELPER_QEMU_STDBUF= to disable, or replace it with another wrapper.  If
-#     stdbuf is not on PATH the case runs without it (with a note) instead of
-#     failing.  See the variable block below.
-#   * Cases EXPECTED TO FAIL (i.e. their .exp file has STDERR:/qemu: lines,
-#     such as "qemu: uncaught target signal 8 ... - core dumped") can have the
-#     OS send qemu-x86_64 a signal, which would otherwise drop a core file in
-#     the working tree.  For exactly those cases the qemu command runs inside a
-#     subshell with `ulimit -c 0`; the subshell is what makes this TEMPORARY -
-#     the case recipe's own limit (and every other process) is left untouched.
-#     The case list comes from the .exp files themselves (nerr from the .exp
-#     parser for the recipe, and the stderr_cases scan for the banner).  Set
-#     HELPER_DISABLE_CORE=0 to keep the system's core-dump setting everywhere.
-#     See the variable block below.
-#   * Cases run IN PARALLEL.  `test-helper` fans them out through a recursive
-#     `make -j$(HELPER_JOBS)`, with one phony goal per .tir.  HELPER_JOBS
-#     defaults to min(nproc, 8) because each case launches a full qemu-user
-#     process; use HELPER_JOBS=1 for a serial debugging run.  An outer
-#     `make -jN test-helper` is honoured too: its jobserver is reused instead
-#     of forcing a second -j.  Each case captures its output in <name>.log and
-#     writes a one-word verdict to <name>.status; the parent then prints the
-#     logs in the usual sorted order, so parallel output never interleaves.
-#   * qemu-x86_64 is a user-mode emulator: it returns the GUEST's exit status,
-#     which is routinely non-zero for these harnesses.  The authoritative
-#     success signal is whatever <name>.exp asks for - a register dump in
-#     aot.log, a stderr message, or both - NOT the process status.  The exit
-#     code is saved to <name>.qemu.exitcode for debugging; set
-#     HELPER_QEMU_STRICT=1 if you want a non-zero status to fail the case.
-#     (Exception scenarios need the default HELPER_QEMU_STRICT=0, since the
-#     whole point is that qemu-user reports a guest signal / non-zero exit.)
-#
-# The register dump is the LAST line containing "FUNC=" (QEMU writes helper
-# lookup tables and AOT load messages before it, and may append trailing
-# diagnostics after it - so searching for the dump line is safer than an
-# unconditional `tail -n 1`).  Each .exp line has the form
-#
-#     <REG>:$0x<hexvalue>          e.g. XMM3:$0xc787c686c585c484c383c282c181c080
-#
-# and the dump has
-#
-#     <REG>=<hexvalue>             e.g. XMM3=c383c282c181c080-c787c686c585c484
-#
-# IMPORTANT - vector width: the dump prints 128-bit registers as
-# "<low 8 bytes>-<high 8 bytes>".  The .exp holds the value in the usual
-# high-then-low order, so the checker REVERSES the two halves before comparing:
-#
-#     c383c282c181c080-c787c686c585c484
-#         -> c787c686c585c484 c383c282c181c080
-#         -> 0xc787c686c585c484c383c282c181c080   == the .exp value
-#
-# Comparison is done on normalised tokens: the optional "$"/"0x" prefix is
-# stripped, hex is lowercased, leading zeros are dropped (so RAX=000...0
-# matches an .exp of 0x0), and vector halves are swapped.  Both sides are
-# written out as <REG>=<value> files and diff -u'd, so a mismatch shows a
-# readable register-by-register diff rather than a wall of QEMU output.
-#
-# ----- stderr scenarios ------------------------------------------------------
-# Some helpers deliberately trigger a guest exception.  For those there is no
-# meaningful final register dump: the expected behaviour is a QEMU diagnostic
-# printed on stderr, e.g.
-#
-#     qemu: uncaught target signal 8 (Floating point exception) - core dumped
-#
-# Put that message into <name>.exp using any of these directives (names are
-# case-insensitive, leading/trailing whitespace around <text> is trimmed):
-#
-#     STDERR:<text>              literal substring; must appear in qemu output
-#     STDERR_LITERAL:<text>      alias of STDERR
-#     STDERR_CONTAINS:<text>     alias of STDERR
-#     STDERR_REGEX:<ere>         POSIX extended regex; must match a line
-#     STDERR_RE:<ere>            alias of STDERR_REGEX
-#     qemu:<text>                bare QEMU message; shorthand for
-#                                STDERR:qemu:<text> (the "qemu:" is KEPT)
-#
-# <text> is used verbatim: colons, parentheses, hyphens, spaces and case are
-# preserved, and it is NOT passed through the hex/vector normaliser.  Matching
-# is done against <name>.qemu.all, the concatenation of <name>.qemu.err and
-# <name>.qemu.out (stderr is the primary source; stdout is included so a QEMU
-# build that routes the diagnostic there still matches).  Literal matching uses
-# grep -F, regex matching uses grep -E.  Several directives may be present and
-# ALL must match; use STDERR_REGEX with '|' when a host emits one of several
-# variants.
-#
-# A .exp may MIX register lines and STDERR lines - both halves are checked and
-# both must pass.  When there are NO register lines, aot.log and its FUNC=
-# dump line are NOT required (a crashing guest often never writes one) and the
-# case passes as soon as every STDERR expectation matched.  A .exp containing
-# neither kind of expectation is a FAIL rather than a vacuous pass.
-#
-# Example tests/helper/helper_div_by_zero.exp (either form works):
-#
-#     # divide-by-zero helper: expect SIGFPE from qemu-user
-#     STDERR:qemu: uncaught target signal 8 (Floating point exception) - core dumped
-#
-#     qemu: uncaught target signal 8 (Floating point exception) - core dumped
-#
-# Mixed example: a register value AND a diagnostic must both be observed:
-#
-#     XMM3:$0xc787c686c585c484c383c282c181c080
-#     STDERR:qemu: uncaught target signal 8 (Floating point exception) - core dumped
+# Shared AOT staging for suites 4/5. Callers set these shell vars first:
+#   $name $tir $scratch $outdir $fail_rc $link_obj $example $maps_tool
+#   $mapper_args $mapper_note (non-empty note => print "tcg_mapper extra flags")
+# Leaves $pre and $log set for the qemu invocation that follows.
+define AOT_STAGE
+rm -rf "$$scratch"; mkdir -p "$$scratch"; \
+if ! cp -f "$$tir" "$$scratch/" 2> "$$outdir/$$name.cp.err"; then \
+	echo "FAIL: $$tir (could not stage .tir into scratch)"; exit $$fail_rc; \
+fi; \
+if [ -n "$$mapper_note" ]; then echo "    tcg_mapper extra flags: $$mapper_note"; fi; \
+if ! $(TCG_MAPPER) $$mapper_args "$$scratch/$$name.tir" > "$$outdir/$$name.mapper.out" 2> "$$outdir/$$name.mapper.err"; then \
+	echo "FAIL: $$tir (tcg_mapper - see $$outdir/$$name.mapper.err)"; \
+	tail -n 20 "$$outdir/$$name.mapper.err"; exit $$fail_rc; \
+fi; \
+if ! $$link_obj "$$scratch" > "$$outdir/$$name.link.out" 2> "$$outdir/$$name.link.err"; then \
+	echo "FAIL: $$tir (native_link_obj.pl - see $$outdir/$$name.link.err)"; \
+	tail -n 20 "$$outdir/$$name.link.err"; exit $$fail_rc; \
+fi; \
+if ! cp -f "$$example" "$$scratch/" 2> "$$outdir/$$name.example.err"; then \
+	echo "FAIL: $$tir (could not stage example)"; exit $$fail_rc; \
+fi; \
+pre="$$scratch/$(HELPER_AOT_PRE)"; \
+if [ ! -f "$$pre" ]; then \
+	echo "FAIL: $$tir (native_link_obj.pl did not produce $$pre)"; \
+	echo "       files in scratch:"; ls -l "$$scratch"; \
+	tail -n 20 "$$outdir/$$name.link.err"; exit $$fail_rc; \
+fi; \
+if ! $$maps_tool "$$pre" -o "$$scratch/$(HELPER_AOT_IMAGE)" > "$$outdir/$$name.maps.out" 2> "$$outdir/$$name.maps.err"; then \
+	echo "FAIL: $$tir (elf_add_maps - see $$outdir/$$name.maps.err)"; \
+	tail -n 20 "$$outdir/$$name.maps.err"; exit $$fail_rc; \
+fi; \
+if [ ! -f "$$scratch/$(HELPER_AOT_IMAGE)" ]; then \
+	echo "FAIL: $$tir (elf_add_maps did not produce $(HELPER_AOT_IMAGE))"; \
+	tail -n 20 "$$outdir/$$name.maps.err"; exit $$fail_rc; \
+fi; \
+log="$$scratch/aot.log";
+endef
 
-#
-# This suite is architecture INDEPENDENT: aarch64 and riscv64 run the exact
-# same commands.  TEST_ARCH is only printed for information (the other suites
-# still use it to pick their goldens).
-# Override any of the paths on the command line if your layout differs.
-#
-# Handy invocations:
-#   make test-helper                       # this suite only
-#   make test-helper ONLY=punpckhbw        # subset (substring of case name)
-#   make test-helper TEST_ARCH=riscv64     # same steps, just for the record
-#   make test-helper HELPER_QEMU=/path/to/qemu-x86_64
-#                                                 # plugin taken from that folder
-#   make test-helper HELPER_QEMU_PLUGIN=/path/to/libdump_cpustate.so
-#   make test-helper HELPER_QEMU_PLUGIN=           # disable -plugin
-#   make test-helper HELPER_QEMU_STDBUF=           # disable unbuffered stdio
-#   make test-helper HELPER_DISABLE_CORE=0         # keep system core-dump limit
-#   make test-helper HELPER_ELF_ADD_MAPS=/path/to/elf_add_maps
-#   make test-helper HELPER_QEMU_STRICT=1  # fail on non-zero qemu exit code
-#   make test-helper ONLY=helper_vpgather            # just one family
-#   make test-helper HELPER_JOBS=4                  # cap concurrency
-#   make test-helper HELPER_JOBS=1                  # serial (debugging)
-#   make -j8 test-helper                           # outer jobserver also works
-#   make test-helper STRESS_EXCEPTION=1            # add --stress-exception=on
-#   make test-helper HELPER_MAPPER_FLAGS=           # drop the default -c
-#   make test-helper HELPER_MAPPER_FLAGS='-c -v'    # add more mapper flags
-#   make test STRESS_EXCEPTION=on                  # propagates through test-san
-#                                                 # and coverage too
-#   make test-helper ONLY=helper_div_by_zero       # a STDERR:-only scenario
-#
-# STRESS_EXCEPTION is an ordinary make variable, so it also applies when the
-# suite is run through `make test-san` (sanitized mapper) or `make coverage` /
-# `make cov-run` (coverage mapper) - no extra targets to keep in sync.
-#
-# Artifacts (kept for inspection, cleaned by `make clean`):
-#   tests/helper/out/scratch/<name>/               <- that case's working dir
-#   tests/helper/out/<name>.log                   <- captured output of the case
-#   tests/helper/out/<name>.status                <- PASS / FAIL / SKIP verdict
-#   tests/helper/out/<name>.aot.log              <- copy of that case's dump
-#   tests/helper/out/<name>.{exp,act}.norm       <- normalised registers, diffed
-#   tests/helper/out/<name>.diff
-#   tests/helper/out/<name>.reg.exp              <- register lines extracted
-#   tests/helper/out/<name>.stderr.{lit,re}      <- stderr expectations extracted
-#   tests/helper/out/<name>.stderr.{exp,act}.norm
-#   tests/helper/out/<name>.stderr.diff          <- stderr expectation diff
-#   tests/helper/out/<name>.{mapper,link,maps,qemu}.{out,err}
-#   tests/helper/out/<name>.qemu.all             <- qemu.err + qemu.out
-#   tests/helper/out/<name>.qemu.exitcode     <- qemu's (guest) exit status
+# ----------------------------------------------------------------------------
+# Suite 4: tests/helper  (end-to-end helper execution under qemu-x86_64)
+# Each <name>.tir has a stable <name>.exp, so there is NO *-update target here.
+# Per case, in its OWN scratch dir (this is what makes -j safe):
+#     cp <name>.tir scratch/<name>/ ; tcg_mapper -c scratch/<name>/<name>.tir
+#     native_link_obj.pl scratch/<name>
+#     cp tests/helper/example scratch/<name>/
+#     elf_add_maps .../example.aot.pre -o .../example.aot
+#     stdbuf -o 0 -e 0 qemu-x86_64 -d aot -D .../aot.log \
+#         -plugin <qemu folder>/contrib/plugins/libdump_cpustate.so .../example
+# Cases run in PARALLEL via a recursive make -j$(HELPER_JOBS), one phony goal
+# per .tir; each writes <name>.log and <name>.status, printed by the parent in
+# sorted order. HELPER_JOBS=1 serialises; an outer -jN jobserver is reused.
+# qemu-user returns the GUEST's exit status, which is routinely non-zero here:
+# the authoritative signal is what .exp asks for, NOT the process status
+# (saved to <name>.qemu.exitcode). HELPER_QEMU_STRICT=1 restores strict check.
+# .exp register syntax (dump's LAST line containing FUNC= is used):
+#     XMM3:$0xc787c686c585c484c383c282c181c080
+#     <REG>:$0x<hex>  /  <REG>=<hex>   ; blank lines and # comments ignored
+# The dump prints vectors as <low 8 bytes>-<high 8 bytes>; the checker swaps
+# the halves before comparing. Tokens are normalised: $/0x prefix stripped, hex
+# lowercased, leading zeros dropped. Both sides become <REG>=<value> files and
+# are diff -u'd.
+# .exp stderr directives (case-insensitive; <text> is verbatim, NOT hex-normalised):
+#     STDERR:<text> | STDERR_LITERAL:<text> | STDERR_CONTAINS:<text>
+#                            literal substring (grep -F)
+#     STDERR_REGEX:<ere> | STDERR_RE:<ere>   POSIX ERE line match (grep -E)
+#     qemu:<text>       bare message, shorthand for STDERR:qemu:<text>
+# Matching source is <name>.qemu.all (= qemu.err + qemu.out). All directives
+# must match (AND). A .exp MAY MIX register and STDERR lines (both checked).
+# With no register lines, aot.log / FUNC= dump is NOT required. A .exp with
+# neither kind is a FAIL, not a vacuous pass.
+#     e.g. STDERR:qemu: uncaught target signal 8 (Floating point exception) - core dumped
+# Defaults/overrides (ordinary make variables, inherited by test-san/coverage):
+#   HELPER_MAPPER_FLAGS=-c   STRESS_EXCEPTION=0|1 (adds --stress-exception=on)
+#   HELPER_QEMU_PLUGIN (derived from HELPER_QEMU's own folder; = to disable)
+#   HELPER_QEMU_STDBUF='stdbuf -o 0 -e 0'   HELPER_DISABLE_CORE=1|0
+#   HELPER_QEMU_STRICT=0|1   HELPER_JOBS=min(nproc,8)   ONLY=<substring>
+# Cases with STDERR:/qemu: expectations run qemu in a subshell with ulimit -c 0
+# (temporary; keeps the rest of the process tree's limit untouched).
 # ----------------------------------------------------------------------------
 
 HELPER_DIR       := tests/helper
@@ -1631,95 +1103,40 @@ HELPER_LINK_OBJ      ?= ./scripts/native_link_obj.pl
 HELPER_ELF_ADD_MAPS  ?= ./tools/elf_add_maps
 HELPER_QEMU          ?= /home/felix/Build/qemu/qemu-x86_64
 
-# --- qemu -plugin argument ---------------------------------------------------
-# QEMU's libdump_cpustate.so lives under the QEMU binary's own folder:
-#   <qemu-x86_64 folder>/contrib/plugins/libdump_cpustate.so
-# Derive that folder from HELPER_QEMU so overriding the binary automatically
 # selects the plugin from the same QEMU build.  `$(dir ...)` keeps a trailing
 # slash, and `$(patsubst %/,%,...)` strips it; a bare `qemu-x86_64` (PATH
-# lookup) resolves to `.` rather than an empty string.
 HELPER_QEMU_DIR      := $(patsubst %/,%,$(dir $(HELPER_QEMU)))
 HELPER_QEMU_PLUGIN   ?= $(HELPER_QEMU_DIR)/contrib/plugins/libdump_cpustate.so
-#
-# HELPER_QEMU_PLUGIN is an ordinary make variable, so a command-line assignment
-# is inherited by the recursive per-case make (and test-san / coverage).
-# Set it to a different .so to override, or to empty to run without -plugin:
 #   make test-helper HELPER_QEMU_PLUGIN=
 #   make test-helper HELPER_QEMU_PLUGIN=/some/where/libdump_cpustate.so
 
-# --- core dumps for expected-failure cases -----------------------------------
-# An exception scenario ends with the OS signalling qemu-user; with the default
-# core-dump limit that produces a core file.  Only cases whose .exp contains
-# STDERR:/qemu: expectations are "expected to fail", so only they get
-# `ulimit -c 0`, applied in a subshell around the qemu invocation.  Default ON.
 #   make test-helper HELPER_DISABLE_CORE=0      # leave system setting intact
-# This is an ordinary make variable, inherited by the recursive per-case make
-# (and test-san / coverage) like the other switches above.
 HELPER_DISABLE_CORE      ?= 1
 HELPER_DISABLE_CORE_OFF  := 0 off no false OFF NO FALSE Off No False
 HELPER_DISABLE_CORE_FLAG := $(if $(filter-out $(HELPER_DISABLE_CORE_OFF),$(strip $(HELPER_DISABLE_CORE))),1,0)
 
-# --- unbuffered stdio wrapper for qemu ---------------------------------------
-# The QEMU process (and its -plugin) may vanish abruptly on an exception, so
-# any message still sitting in a stdio buffer would never reach
-# <name>.qemu.err / <name>.qemu.out - and therefore never reach <name>.qemu.all,
-# which is what STDERR:/qemu: expectations are matched against.  stdbuf execs
-# the command, so the guest exit status is still propagated to qrc unchanged.
-#
-# This is an ordinary make variable, so a command-line assignment is inherited
-# by the recursive per-case make (and test-san / coverage):
 #   make test-helper HELPER_QEMU_STDBUF=                    # disable
 #   make test-helper 'HELPER_QEMU_STDBUF=stdbuf -o L -e L'  # line buffered
 HELPER_QEMU_STDBUF   ?= stdbuf -o 0 -e 0
 
-# Input/output of the AOT image step, relative to the scratch directory.
 HELPER_AOT_PRE       ?= example.aot.pre
 HELPER_AOT_IMAGE     ?= example.aot
 
-# qemu-user propagates the GUEST's exit status, and these AOT harness guests
-# routinely exit non-zero on purpose (the AOT block ends the run).  An empty
-# .qemu.err plus a complete register dump in aot.log means execution succeeded,
-# so by default the exit status is recorded but NOT treated as a failure.
-# Set HELPER_QEMU_STRICT=1 to restore strict exit-code checking (useful when
-# debugging a QEMU build that crashes before writing the dump).
 HELPER_QEMU_STRICT ?= 0
 
-# --- tcg_mapper invocation ----------------------------------------------------
-# -c is passed to tcg_mapper on EVERY case in this suite by default.  It is a
-# normal make variable, so it can be overridden from the command line or the
-# environment (and is inherited by the recursive per-case make / test-san /
-# coverage without extra plumbing):
-#
 #   make test-helper                              # -c
 #   make test-helper HELPER_MAPPER_FLAGS=          # no flags at all
 #   make test-helper HELPER_MAPPER_FLAGS='-c -v'   # -c plus your own flags
-#
-# There are NO per-case flags: the env-register pattern set, the per-case
-# override machinery and their old aliases were removed as no longer needed.
-# The global STRESS_EXCEPTION switch below can append one more flag.
 # NOTE: this suite never uses $(MAPPER_FLAGS) (-d); that belongs to suites 2/3.
 HELPER_MAPPER_FLAGS ?= -c
 
-# --- global --stress-exception switch -----------------------------------------
-# When enabled, EVERY case in this suite gets --stress-exception=on appended
-# after HELPER_MAPPER_FLAGS on its tcg_mapper command line.  OFF by default,
-# so the command stays exactly as HELPER_MAPPER_FLAGS specifies it.
-#
 #   make test-helper STRESS_EXCEPTION=1      # recommended
 #   make test-helper STRESS_EXCEPTION=on     # also accepted (yes/true too)
 #   make test-helper STRESS_EXCEPTION=0      # explicit off (off/no/false too)
-#
-# Any non-empty value other than the explicit off-values enables it.  Because
-# STRESS_EXCEPTION is an ordinary make variable, a command-line assignment is
-# inherited by the recursive per-case make (and by test-san / coverage), so the
-# flag reaches the actual mapper invocation without any extra plumbing.
-# STRESS_EXCEPTION_FLAG can also be overridden directly if you need a different
-# value (e.g. --stress-exception=off).
 STRESS_EXCEPTION       ?= 0
 STRESS_EXCEPTION_OFF   := 0 off no false OFF NO FALSE Off No False
 STRESS_EXCEPTION_FLAG  := $(if $(filter-out $(STRESS_EXCEPTION_OFF),$(strip $(STRESS_EXCEPTION))),--stress-exception=on,)
 
-# Optional subset filter: make test-helper ONLY=punpckhbw
 ifeq ($(ONLY),)
 HELPER_CASES := $(HELPER_TIR_FILES)
 else
@@ -1728,29 +1145,12 @@ HELPER_CASES := $(foreach f,$(HELPER_TIR_FILES),\
 endif
 
 # ----------------------------------------------------------------------------
-# Parallel execution
-#
-# HELPER_JOBS = how many cases may run at once.  Default: number of online CPUs
-# capped at 8 (every case launches a full qemu-user process, so using raw nproc
-# on a large machine would oversubscribe).  HELPER_JOBS=1 serialises the suite.
 # ----------------------------------------------------------------------------
 HELPER_JOBS ?= $(shell n=$$(nproc 2>/dev/null || echo 4); if [ "$$n" -gt 8 ]; then echo 8; elif [ "$$n" -lt 1 ]; then echo 1; else echo "$$n"; fi)
 
-# One phony goal per .tir.  The static pattern rule supplies each goal a recipe
-# with $* = case basename and $< = the .tir path; GNU make schedules them
-# independently under -j.  (Case names therefore must not contain '%'.)
 HELPER_CASE_NAMES := $(basename $(notdir $(HELPER_CASES)))
 HELPER_CASE_GOALS := $(addprefix helper-case-,$(HELPER_CASE_NAMES))
 
-# Run ONE case.  All of its output goes to <name>.log (the parent prints the
-# logs afterwards), and a one-word PASS/FAIL/SKIP verdict goes to <name>.status.
-# The recipe ALWAYS exits 0 on purpose: a failing case must not stop the other
-# parallel goals.  The verdict file is what makes the run fail in the end.
-#
-# case_status starts as FAIL and is only promoted at the very end, so an
-# interrupted/killed case can never be recorded as a false PASS.  The parent
-# deletes stale .status/.log files before launching, so a missing verdict is
-# also treated as FAIL.
 ifneq ($(strip $(HELPER_CASE_GOALS)),)
 $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
 	@mkdir -p "$(HELPER_OUT)" "$(HELPER_SCRATCH)/$*"; \
@@ -1812,47 +1212,12 @@ $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
 		no_core=1; \
 		echo "       core dumps disabled for this qemu run (expected-failure case)"; \
 	fi; \
-	rm -rf "$$scratch"; mkdir -p "$$scratch"; \
-	if ! cp -f "$$tir" "$$scratch/" 2> "$(HELPER_OUT)/$$name.cp.err"; then \
-		echo "FAIL: $$tir (could not stage .tir into scratch)"; \
-		exit 0; \
-	fi; \
-	extra_mapper="$(strip $(HELPER_MAPPER_FLAGS) $(STRESS_EXCEPTION_FLAG))"; \
-	if [ -n "$$extra_mapper" ]; then \
-		echo "    tcg_mapper extra flags: $$extra_mapper"; \
-	fi; \
-	if ! $(TCG_MAPPER) $$extra_mapper "$$scratch/$$name.tir" > "$(HELPER_OUT)/$$name.mapper.out" 2> "$(HELPER_OUT)/$$name.mapper.err"; then \
-		echo "FAIL: $$tir (tcg_mapper - see $(HELPER_OUT)/$$name.mapper.err)"; \
-		tail -n 20 "$(HELPER_OUT)/$$name.mapper.err"; \
-		exit 0; \
-	fi; \
-	if ! $(HELPER_LINK_OBJ) "$$scratch" > "$(HELPER_OUT)/$$name.link.out" 2> "$(HELPER_OUT)/$$name.link.err"; then \
-		echo "FAIL: $$tir (native_link_obj.pl - see $(HELPER_OUT)/$$name.link.err)"; \
-		tail -n 20 "$(HELPER_OUT)/$$name.link.err"; \
-		exit 0; \
-	fi; \
-	if ! cp -f "$(HELPER_EXAMPLE)" "$$scratch/" 2> "$(HELPER_OUT)/$$name.example.err"; then \
-		echo "FAIL: $$tir (could not stage example)"; \
-		exit 0; \
-	fi; \
-	pre="$$scratch/$(HELPER_AOT_PRE)"; \
-	if [ ! -f "$$pre" ]; then \
-		echo "FAIL: $$tir (native_link_obj.pl did not produce $$pre)"; \
-		echo "       files in scratch:"; ls -l "$$scratch"; \
-		tail -n 20 "$(HELPER_OUT)/$$name.link.err"; \
-		exit 0; \
-	fi; \
-	if ! $(HELPER_ELF_ADD_MAPS) "$$pre" -o "$$scratch/$(HELPER_AOT_IMAGE)" > "$(HELPER_OUT)/$$name.maps.out" 2> "$(HELPER_OUT)/$$name.maps.err"; then \
-		echo "FAIL: $$tir (elf_add_maps - see $(HELPER_OUT)/$$name.maps.err)"; \
-		tail -n 20 "$(HELPER_OUT)/$$name.maps.err"; \
-		exit 0; \
-	fi; \
-	if [ ! -f "$$scratch/$(HELPER_AOT_IMAGE)" ]; then \
-		echo "FAIL: $$tir (elf_add_maps did not produce $(HELPER_AOT_IMAGE))"; \
-		tail -n 20 "$(HELPER_OUT)/$$name.maps.err"; \
-		exit 0; \
-	fi; \
-	log="$$scratch/aot.log"; \
+	outdir="$(HELPER_OUT)"; fail_rc=0; \
+	link_obj="$(HELPER_LINK_OBJ)"; example="$(HELPER_EXAMPLE)"; \
+	maps_tool="$(HELPER_ELF_ADD_MAPS)"; \
+	mapper_args="$(strip $(HELPER_MAPPER_FLAGS) $(STRESS_EXCEPTION_FLAG))"; \
+	mapper_note="$$mapper_args"; \
+	$(AOT_STAGE) \
 	qemu_plugin="$(HELPER_QEMU_PLUGIN)"; \
 	if [ -n "$$qemu_plugin" ]; then qemu_plugin_args="-plugin $$qemu_plugin"; else qemu_plugin_args=""; fi; \
 	qemu_prefix="$(HELPER_QEMU_STDBUF)"; \
@@ -1976,13 +1341,7 @@ $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
 	exit 0
 endif
 
-# Drive the suite.  Prechecks, fan-out and aggregation live in ONE shell: each
-# tab-prefixed recipe line is its own shell, so an `exit 0` in a separate line
-# would only end that shell while make ran the following lines anyway.
-#
 # `make -n` would normally STILL execute a line containing $(MAKE) (in dry-run
-# mode), which would make aggregation report every case as FAIL.  The -n guard
-# below keeps dry runs useful for syntax checking.
 test-helper: $(TCG_MAPPER)
 	@if [ -n "$(findstring n,$(filter-out --%,$(firstword $(MAKEFLAGS))))" ]; then \
 		echo "tests/helper: dry run (-n); skipping $(words $(HELPER_CASES)) case(s)"; \
@@ -2060,78 +1419,29 @@ test-helper: $(TCG_MAPPER)
 
 # ============================================================================
 # Suite 5: tests/misc  (end-to-end counter check via qemu-x86_64 stdout)
-# ============================================================================
-#
-# One case today: tests/misc/counter.tir + tests/misc/counter.exp.  The .exp
-# file has TWO supported forms, chosen automatically:
-#
-#   (a) EXACT OUTPUT (default when there are no STDOUT: directives): every
-#       non-blank, non-comment line of .exp IS the expected qemu-x86_64 stdout,
-#       in order.  The captured stdout is diff -u'd against it, so extra lines,
-#       missing lines, changed counters and changed ordering all fail.  This is
-#       the form counter.exp uses - it is the plugin's plain verbatim output.
-#       Trailing CR / trailing blanks are normalised, and BLANK LINES anywhere
-#       are ignored on both sides (the plugin emits a bare separator newline
-#       that is not part of the expected output).  Leading indentation is
-#       preserved, so a changed counter or a changed column still fails.
-#       Set MISC_STDOUT_IGNORE_BLANK=0 to keep blank lines significant.
-#   (b) STDOUT: directives: EVERY STDOUT: line must appear as a literal
-#       substring of stdout.  STDOUT_REGEX: switches one line to a POSIX ERE
-#       match (aliases STDOUT_LITERAL/STDOUT_CONTAINS and STDOUT_RE are
-#       accepted too).  Multiple lines are ANDed; blank lines and # comments
-#       are ignored.  Non-directive lines are ignored in this mode.
-#
-# MISC_STDOUT_EXACT=1 forces form (a), =0 forces form (b); default auto picks
-# (a) unless the .exp contains STDOUT: directives.  There is deliberately NO
-# *-update sub-target: the expectation is stable, just like suite 4's .exp.
-#
-# The pipeline is built exactly like suite 4, with <name> substituted:
-#
-#     rm -rf tests/misc/out/scratch/<name>
-#     mkdir  tests/misc/out/scratch/<name>
-#     cp     tests/misc/<name>.tir tests/misc/out/scratch/<name>/
-#     ./tcg_mapper -c tests/misc/out/scratch/<name>/<name>.tir
-#     ./scripts/native_link_obj.pl tests/misc/out/scratch/<name>
-#     cp     tests/helper/example tests/misc/out/scratch/<name>
-#     ./tools/elf_add_maps .../example.aot.pre -o .../example.aot
-#     stdbuf -e 0 -o 0 qemu-x86_64 -d aot -D .../aot.log \
-#         -plugin <qemu-x86_64 folder>/contrib/plugins/libdump_cpustate.so \
-#         .../example   > tests/misc/out/<name>.qemu.out
-#                       2> tests/misc/out/<name>.qemu.err
-#
-# -c on tcg_mapper enables the AOT counters (MISC_MAPPER_FLAGS ?= -c,
-# overridable); the -plugin prints their values, and stdbuf makes sure those
-# messages really reach the REDIRECTED stdout file before qemu disappears.
-# stdout is authoritative here: <name>.qemu.out is what the STDOUT: lines
-# are matched against.  qemu-user's non-zero exit status is only recorded
-# (<name>.qemu.exitcode), not treated as a failure - same reasoning as suite 4.
-# Set MISC_QEMU_STRICT=1 to restore strict exit-code checking.
-#
-# Every path is an overridable make variable.  MISC_QEMU defaults to
-# $(HELPER_QEMU), and the plugin folder is derived from MISC_QEMU itself, so
-# overriding either binary picks the plugin from that same QEMU tree.  The
-# example binary is REUSED from tests/helper (MISC_EXAMPLE).  Like suite 4,
-# missing external prerequisites make the suite SKIP gracefully (rc=0) so
-# `make test` still works on a machine without the QEMU/AOT tools.
-#
-# Handy invocations:
-#   make test-misc
-#   make test-misc ONLY=counter
-#   make test-misc MISC_MAPPER_FLAGS=-c            # default
-#   make test-misc MISC_QEMU=/path/to/qemu-x86_64  # plugin from that folder
-#   make test-misc MISC_QEMU_PLUGIN=               # disable -plugin
-#   make test-misc MISC_QEMU_STDBUF=               # keep default buffering
-#   make test-misc MISC_QEMU_STRICT=1
-#   make test-misc MISC_STDOUT_EXACT=1          # force exact-output diff
-#   make test-misc MISC_STDOUT_EXACT=0          # force STDOUT: directives
-#   make test-misc MISC_STDOUT_IGNORE_BLANK=0    # blank lines are significant
-#
-# Artifacts (cleaned by `make clean`):
-#   tests/misc/out/scratch/<name>/              <- that case's working dir
-#   tests/misc/out/<name>.qemu.{out,err}        <- stdout IS the check source
-#   tests/misc/out/<name>.qemu.exitcode
-#   tests/misc/out/<name>.{mapper,link,maps,cp,example}.{out,err}
-#   tests/misc/out/<name>.stdout.{lit,re,exact,exp.norm,act.norm,diff}
+# <name>.tir + <name>.exp, same AOT pipeline as suite 4 (see AOT_STAGE below),
+# but tcg_mapper -c enables counters, the -plugin prints them, and STDOUT is
+# the authoritative result. No *-update target; expectation is stable.
+# .exp has TWO forms, auto-selected (MISC_STDOUT_EXACT=1|0 forces one):
+#   (a) EXACT OUTPUT (no STDOUT: directives): every non-blank, non-comment line
+#       is the expected stdout, in order; diff -u against <name>.qemu.out.
+#       Trailing CR/blanks and BLANK LINES anywhere are ignored on both sides
+#       (MISC_STDOUT_IGNORE_BLANK=0 makes blank lines significant); leading
+#       indentation is preserved. This is the form counter.exp uses.
+#   (b) STDOUT:<text> / STDOUT_LITERAL: / STDOUT_CONTAINS:  literal substring
+#       STDOUT_REGEX:<ere> / STDOUT_RE:                    POSIX ERE line match
+#       All directives must match (AND); other lines ignored in this mode.
+# qemu exits non-zero by design; only recorded in <name>.qemu.exitcode unless
+# MISC_QEMU_STRICT=1. stdbuf -e 0 -o 0 guarantees the redirected stdout file
+# gets the messages before qemu disappears.
+# Overrides (ordinary make variables, inherited by test-san/coverage):
+#   MISC_MAPPER_FLAGS=-c   MISC_QEMU=$(HELPER_QEMU)
+#   MISC_QEMU_PLUGIN (derived from MISC_QEMU's folder; = disables -plugin)
+#   MISC_QEMU_STDBUF='stdbuf -e 0 -o 0'   MISC_QEMU_STRICT=0|1
+#   MISC_EXAMPLE=$(HELPER_DIR)/example   ONLY=<substring>
+# Artifacts under tests/misc/out/: scratch/<name>/, <name>.qemu.{out,err},
+# <name>.qemu.exitcode, <name>.{mapper,link,maps,cp,example}.{out,err},
+# <name>.stdout.{lit,re,exact,exp.norm,act.norm,diff}.
 # ----------------------------------------------------------------------------
 
 MISC_DIR        := tests/misc
@@ -2139,34 +1449,25 @@ MISC_TIR_FILES  := $(sort $(wildcard $(MISC_DIR)/*.tir))
 MISC_OUT        := $(MISC_DIR)/out
 MISC_SCRATCH    := $(MISC_OUT)/scratch
 
-# The example binary is shared with suite 4.
 MISC_EXAMPLE        ?= $(HELPER_DIR)/example
 MISC_LINK_OBJ       ?= ./scripts/native_link_obj.pl
 MISC_ELF_ADD_MAPS   ?= ./tools/elf_add_maps
 MISC_QEMU           ?= $(HELPER_QEMU)
 MISC_QEMU_STRICT    ?= 0
 
-# -c enables tcg_mapper's AOT counters for this suite.
 MISC_MAPPER_FLAGS   ?= -c
 
-# .exp comparison mode: auto = exact-output diff unless STDOUT: lines exist.
 MISC_STDOUT_EXACT   ?= auto
 
-# In exact-output mode, ignore blank lines on BOTH sides (the QEMU plugin
-# writes an empty separator line that the golden .exp does not carry).
-# Set to 0/off/no/false to make blank lines part of the diff.
 MISC_STDOUT_IGNORE_BLANK ?= 1
 MISC_IGNORE_BLANK_OFF    := 0 off no false OFF NO FALSE Off No False
 MISC_DROP_BLANK_FLAG     := $(if $(filter-out $(MISC_IGNORE_BLANK_OFF),$(strip $(MISC_STDOUT_IGNORE_BLANK))),1,0)
 
-# qemu-x86_64's own folder holds the plugin.
 MISC_QEMU_DIR       := $(patsubst %/,%,$(dir $(MISC_QEMU)))
 MISC_QEMU_PLUGIN    ?= $(MISC_QEMU_DIR)/contrib/plugins/libdump_cpustate.so
 
-# Unbuffered stdout/stderr so the counter messages reach the redirected file.
 MISC_QEMU_STDBUF    ?= stdbuf -e 0 -o 0
 
-# Optional subset filter: make test-misc ONLY=counter
 ifeq ($(ONLY),)
 MISC_CASES := $(MISC_TIR_FILES)
 else
@@ -2174,10 +1475,6 @@ MISC_CASES := $(foreach f,$(MISC_TIR_FILES),\
 	$(if $(findstring $(ONLY),$(basename $(notdir $f))),$f))
 endif
 
-# Run every case in a subshell: it prints its own diagnostics and returns
-# 0=PASS / 1=FAIL / 2=SKIP.  That keeps a bad case from aborting the loop and
-# lets us aggregate deterministically.  These are ordinary make variables, so
-# command-line overrides are inherited by test-san / coverage through `test`.
 test-misc: $(TCG_MAPPER)
 	@if [ -z "$(strip $(MISC_CASES))" ]; then \
 		echo "No .tir case found under $(MISC_DIR)/"; \
@@ -2268,36 +1565,11 @@ test-misc: $(TCG_MAPPER)
 				echo "    .exp: $$n stdout expectation(s)"; \
 				[ "$$nb" -eq 0 ] || echo "       note: $$nb non-directive line(s) ignored (STDOUT: mode)"; \
 			fi; \
-			rm -rf "$$scratch"; mkdir -p "$$scratch"; \
-			if ! cp -f "$$tir" "$$scratch/" 2> "$(MISC_OUT)/$$name.cp.err"; then \
-				echo "FAIL: $$tir (could not stage .tir into scratch)"; exit 1; \
-			fi; \
-			if ! $(TCG_MAPPER) $(MISC_MAPPER_FLAGS) "$$scratch/$$name.tir" > "$(MISC_OUT)/$$name.mapper.out" 2> "$(MISC_OUT)/$$name.mapper.err"; then \
-				echo "FAIL: $$tir (tcg_mapper - see $(MISC_OUT)/$$name.mapper.err)"; \
-				tail -n 20 "$(MISC_OUT)/$$name.mapper.err"; exit 1; \
-			fi; \
-			if ! $(MISC_LINK_OBJ) "$$scratch" > "$(MISC_OUT)/$$name.link.out" 2> "$(MISC_OUT)/$$name.link.err"; then \
-				echo "FAIL: $$tir (native_link_obj.pl - see $(MISC_OUT)/$$name.link.err)"; \
-				tail -n 20 "$(MISC_OUT)/$$name.link.err"; exit 1; \
-			fi; \
-			if ! cp -f "$(MISC_EXAMPLE)" "$$scratch/" 2> "$(MISC_OUT)/$$name.example.err"; then \
-				echo "FAIL: $$tir (could not stage example)"; exit 1; \
-			fi; \
-			pre="$$scratch/$(HELPER_AOT_PRE)"; \
-			if [ ! -f "$$pre" ]; then \
-				echo "FAIL: $$tir (native_link_obj.pl did not produce $$pre)"; \
-				echo "       files in scratch:"; ls -l "$$scratch"; \
-				tail -n 20 "$(MISC_OUT)/$$name.link.err"; exit 1; \
-			fi; \
-			if ! $(MISC_ELF_ADD_MAPS) "$$pre" -o "$$scratch/$(HELPER_AOT_IMAGE)" > "$(MISC_OUT)/$$name.maps.out" 2> "$(MISC_OUT)/$$name.maps.err"; then \
-				echo "FAIL: $$tir (elf_add_maps - see $(MISC_OUT)/$$name.maps.err)"; \
-				tail -n 20 "$(MISC_OUT)/$$name.maps.err"; exit 1; \
-			fi; \
-			if [ ! -f "$$scratch/$(HELPER_AOT_IMAGE)" ]; then \
-				echo "FAIL: $$tir (elf_add_maps did not produce $(HELPER_AOT_IMAGE))"; \
-				tail -n 20 "$(MISC_OUT)/$$name.maps.err"; exit 1; \
-			fi; \
-			log="$$scratch/aot.log"; \
+			outdir="$(MISC_OUT)"; fail_rc=1; \
+			link_obj="$(MISC_LINK_OBJ)"; example="$(MISC_EXAMPLE)"; \
+			maps_tool="$(MISC_ELF_ADD_MAPS)"; \
+			mapper_args="$(MISC_MAPPER_FLAGS)"; mapper_note=""; \
+			$(AOT_STAGE) \
 			qrc=0; \
 			$$qemu_prefix $(MISC_QEMU) -d aot -D "$$log" $$qemu_plugin_args "$$scratch/example" > "$$stdout" 2> "$$stderr" || qrc=$$?; \
 			echo "$$qrc" > "$(MISC_OUT)/$$name.qemu.exitcode"; \
@@ -2361,38 +1633,194 @@ test-misc: $(TCG_MAPPER)
 	[ "$$fail" -eq 0 ]
 
 # ============================================================================
-# Sanitizers
+# Standalone class: tests/x86_64-linux-user  (real x86-64 ELF guest programs)
 #
-#   make test-san                    # all suites, AddressSanitizer + UBSan
-#   make test-llvm-ir-san            # only the LLVM-IR suite
-#   make test-expand-tcg-ir-san      # only the expand_tcg_ir suite
-#   make test-asm-san                # only the asm-snippet suite
-#   make test-san SAN=msan           # MemorySanitizer (uninitialised reads)
-#   make test-san SAN=ubsan          # undefined behaviour only (fastest)
-#   make test-san ONLY=load_store    # filters work as usual
-#   make test-san REPEAT=5           # 5 runs per case
+# Deliberately NOT part of `make test` and with NO aggregate target: each case
+# is a standalone phony goal, run on its own with
 #
-# The sanitized binaries are built from the same sources into their own
-# directory (.san/<san>/) with -O1, so the -O0 objects used by the normal
-# build are left untouched.  Sanitizer reports go to stderr, which the test
-# recipes already keep out of the file that is diffed against the golden, so
-# a report never corrupts a comparison.
+#     make x86_64-linux-user-case-hello_world_static
+#     make x86_64-linux-user-list        # just print the generated goal names
 #
-# Which sanitizer finds what:
-#   asan  - out-of-bounds (heap/stack/global), use-after-free, double free,
-#           invalid free.  Plus LSan for leaks when SAN_LEAKS=1.
-#   ubsan - misaligned/invalid casts, signed overflow, null deref, ...
-#   msan  - reads of uninitialised memory.  This is the one that matches
-#           "the same input sometimes produces different output": an
-#           uninitialised value feeding a branch or an address is the classic
-#           cause.  Caveat below.
+# Case selection: every regular x86-64 ELF executable directly under
+# tests/x86_64-linux-user/ (excluding *.exp.*) is detected at parse time with
+# `file`. Each has TWO expectation files:
+#   <name>.exp.out      stdout must be IDENTICAL to it (diff -u)
+#   <name>.exp.counter  its "x86_inst" count vs the one in stderr may differ
+#                       by AT MOST 10% (relative to the .exp.counter value)
+# X86_STDOUT_FILTER= applies one command to both stdout sides first if
+# normalisation is ever needed, e.g.
+#   make x86_64-linux-user-case-hello_world_static 'X86_STDOUT_FILTER=sed -e /^$/d'
+# Only the x86_inst number is read from <name>.exp.counter; other lines there
+# are informational and are not diffed.
 #
-# MSan caveat: MemorySanitizer can only track uninitialised bits through code
-# that was itself instrumented.  glibc is intercepted, but libstdc++/libc++
-# (this tree links -lstdc++) and any pre-built LLVM libraries are not, so
-# expect false positives originating inside them.  Either build those with
-# -fsanitize=memory, or filter them with MSAN_OPTIONS / a suppression list.
-# ============================================================================
+# Per case, in tests/x86_64-linux-user/out/scratch/<name>/ (pwd changes below):
+#   <IR_QEMU> -d op,xmmoffset_info -D <name>.tir <name>
+#   $(MK_DIR)/scripts/split_tcg_ir.pl <name>.tir 0 ALL_EXTERNAL
+#   cd <name>.tir.splits
+#   ls *.ir | xargs -i sh -c "echo $(MK_DIR)/tcg_mapper -c {}" | parallel
+#   cd ..
+#   $(MK_DIR)/scripts/native_link_obj.pl ./<name>.tir.splits <name>.aot.pre
+#   $(MK_DIR)/tools/elf_add_maps ./<name>.tir.splits/<name>.aot.pre -o <name>.aot
+#   stdbuf -o 0 -e 0 <RUN_QEMU> -plugin <plugin .so> <name> > stdout 2>stderr
+#   diff -u <name>.exp.out stdout ; compare x86_inst in <name>.exp.counter / stderr
+#
+# After the parallel mapper step, the number of *.o files in
+# <name>.tir.splits/ must equal the number of *.ir files (each .ir is
+# expected to yield exactly one .o); a mismatch fails the case.
+#
+# $(MK_DIR) is the ABSOLUTE directory of this Makefile (TOP_MAKEFILE), needed
+# because the recipe cd's into scratch. All tools are overridable variables.
+# X86_MAPPER defaults to the built $(TCG_MAPPER), so test-san/coverage style
+# overrides still work if you ever invoke a case that way.
+# ----------------------------------------------------------------------------
+
+X86_DIR      := tests/x86_64-linux-user
+X86_OUT      := $(X86_DIR)/out
+X86_SCRATCH  := $(X86_OUT)/scratch
+X86_EXP_DIR  := $(abspath $(X86_DIR))
+MK_DIR       := $(patsubst %/,%,$(dir $(abspath $(TOP_MAKEFILE))))
+
+X86_IR_QEMU      ?= $(HOME)/Build/qemu-ir/qemu-x86_64
+X86_RUN_QEMU     ?= $(HELPER_QEMU)
+X86_PLUGIN       ?= $(HELPER_QEMU_PLUGIN)
+X86_STDBUF       ?= stdbuf -o 0 -e 0
+X86_MAPPER       ?= $(abspath $(TCG_MAPPER))
+X86_SPLITTER     ?= $(MK_DIR)/scripts/split_tcg_ir.pl
+X86_LINK_OBJ     ?= $(MK_DIR)/scripts/native_link_obj.pl
+X86_ELF_ADD_MAPS ?= $(MK_DIR)/tools/elf_add_maps
+X86_STDOUT_FILTER ?=
+
+# Detect x86-64 ELF executables in $(X86_DIR) only (not out/, not *.exp).
+X86_ELF_FILES := $(shell for f in $(wildcard $(X86_DIR)/*); do \
+	[ -f "$$f" ] && [ -x "$$f" ] || continue; \
+	[ "$${f##*.}" = exp ] && continue; \
+	file -b "$$f" 2>/dev/null | grep -q 'ELF 64-bit.*x86-64' && echo "$$f"; \
+done)
+X86_CASE_NAMES := $(notdir $(X86_ELF_FILES))
+X86_CASE_GOALS := $(addprefix x86_64-linux-user-case-,$(X86_CASE_NAMES))
+ifeq ($(shell command -v file 2>/dev/null),)
+$(warning tests/x86_64-linux-user: 'file' not found; no standalone ELF cases detected)
+endif
+
+x86_64-linux-user-list:
+	@echo "tests/x86_64-linux-user: $(words $(X86_CASE_NAMES)) case(s)"
+	@for g in $(X86_CASE_GOALS); do echo "  make $$g"; done
+
+ifneq ($(strip $(X86_CASE_GOALS)),)
+$(X86_CASE_GOALS): x86_64-linux-user-case-%: $(X86_DIR)/% $(TCG_MAPPER)
+	@name="$*"; bin="$<"; exp_out="$(X86_EXP_DIR)/$$name.exp.out"; \
+	exp_counter="$(X86_EXP_DIR)/$$name.exp.counter"; \
+	scratch="$(X86_SCRATCH)/$$name"; \
+	echo "==> $$bin"; \
+	if [ ! -f "$$exp_out" ]; then echo "FAIL: $$bin (no $$exp_out)"; exit 1; fi; \
+	if [ ! -f "$$exp_counter" ]; then echo "FAIL: $$bin (no $$exp_counter)"; exit 1; fi; \
+	missing=""; \
+	for p in "$(X86_IR_QEMU)" "$(X86_RUN_QEMU)" "$(X86_SPLITTER)" "$(X86_LINK_OBJ)" "$(X86_ELF_ADD_MAPS)" "$(X86_MAPPER)"; do \
+		[ -e "$$p" ] || missing="$$missing $$p"; \
+	done; \
+	if [ -n "$(X86_PLUGIN)" ] && [ ! -e "$(X86_PLUGIN)" ]; then missing="$$missing $(X86_PLUGIN)"; fi; \
+	command -v parallel >/dev/null 2>&1 || missing="$$missing parallel(not-on-PATH)"; \
+	if [ -n "$$missing" ]; then \
+		echo "FAIL: $$bin - missing prerequisite(s):$$missing"; exit 1; \
+	fi; \
+	qemu_prefix="$(X86_STDBUF)"; \
+	if [ -n "$$qemu_prefix" ] && ! command -v stdbuf >/dev/null 2>&1; then \
+		echo "       note: stdbuf not found; running qemu with default buffering"; qemu_prefix=""; \
+	fi; \
+	plugin="$(X86_PLUGIN)"; \
+	if [ -n "$$plugin" ]; then plugin_args="-plugin $$plugin"; else plugin_args=""; fi; \
+	rm -rf "$$scratch"; mkdir -p "$$scratch" || exit 1; \
+	if ! cp -f "$$bin" "$$scratch/" 2> "$$scratch/cp.err"; then \
+		echo "FAIL: $$bin (could not stage executable)"; exit 1; \
+	fi; \
+	cd "$$scratch" || exit 1; \
+	if ! $(X86_IR_QEMU) -d op,xmmoffset_info -D "$$name.tir" "$$name" > qemu-ir.out 2> qemu-ir.err; then \
+		echo "FAIL: $$bin (qemu-ir -d op,xmmoffset_info - see $$scratch/qemu-ir.err)"; \
+		tail -n 20 qemu-ir.err; exit 1; \
+	fi; \
+	if [ ! -f "$$name.tir" ]; then \
+		echo "FAIL: $$bin (qemu-ir did not produce $$name.tir)"; tail -n 20 qemu-ir.err; exit 1; \
+	fi; \
+	if ! $(X86_SPLITTER) "$$name.tir" 0 ALL_EXTERNAL > split.out 2> split.err; then \
+		echo "FAIL: $$bin (split_tcg_ir.pl - see $$scratch/split.err)"; \
+		tail -n 20 split.err; exit 1; \
+	fi; \
+	if [ ! -d "$$name.tir.splits" ]; then \
+		echo "FAIL: $$bin (split_tcg_ir.pl did not produce $$name.tir.splits/)"; \
+		tail -n 20 split.err; exit 1; \
+	fi; \
+	cd "$$name.tir.splits" || exit 1; \
+	if [ -z "$$(ls *.ir 2>/dev/null)" ]; then \
+		echo "FAIL: $$bin (no *.ir files in $$name.tir.splits/)"; exit 1; \
+	fi; \
+	nir=$$(ls *.ir 2>/dev/null | wc -l); \
+	if ! ls *.ir | xargs -i sh -c "echo $(X86_MAPPER) -c {}" | parallel --jl build.log; then \
+		echo "FAIL: $$bin (tcg_mapper -c over *.ir / parallel)"; exit 1; \
+	fi; \
+	no=$$(ls *.o 2>/dev/null | wc -l); \
+	if [ "$$nir" -ne "$$no" ]; then \
+		echo "FAIL: $$bin (tcg_mapper produced $$no .o file(s) for $$nir .ir file(s) in $$name.tir.splits/)"; \
+		echo "       .ir files:"; ls *.ir; \
+		echo "       .o  files:"; ls *.o 2>/dev/null; \
+		exit 1; \
+	fi; \
+	echo "    tcg_mapper: $$nir .ir -> $$no .o"; \
+	cd .. || exit 1; \
+	if ! $(X86_LINK_OBJ) "./$$name.tir.splits" "$$name.aot.pre" > link.out 2> link.err; then \
+		echo "FAIL: $$bin (native_link_obj.pl - see $$scratch/link.err)"; \
+		tail -n 20 link.err; exit 1; \
+	fi; \
+	pre="./$$name.tir.splits/$$name.aot.pre"; \
+	if [ ! -f "$$pre" ]; then \
+		echo "FAIL: $$bin (native_link_obj.pl did not produce $$pre)"; \
+		ls -l "./$$name.tir.splits"; tail -n 20 link.err; exit 1; \
+	fi; \
+	if ! $(X86_ELF_ADD_MAPS) "$$pre" -o "$$name.aot" > maps.out 2> maps.err; then \
+		echo "FAIL: $$bin (elf_add_maps - see $$scratch/maps.err)"; \
+		tail -n 20 maps.err; exit 1; \
+	fi; \
+	qrc=0; \
+	$$qemu_prefix $(X86_RUN_QEMU) $$plugin_args "$$name" > stdout 2> stderr || qrc=$$?; \
+	echo "$$qrc" > qemu.exitcode; \
+	if [ "$$qrc" -ne 0 ]; then \
+		echo "       note: qemu-x86_64 exited $$qrc (guest status); judging by $$name.exp.out / $$name.exp.counter"; \
+	fi; \
+	inst_of() { grep -i -E '^[[:space:]]*x86_inst[[:space:]]*[:=]' "$$1" | tail -n 1 | sed -E 's/^[^:=]*[:=][[:space:]]*([0-9]+).*$$/\1/'; }; \
+	exp_inst=$$(inst_of "$$exp_counter"); \
+	act_inst=$$(inst_of stderr); \
+	if [ -z "$$exp_inst" ] || [ -z "$$act_inst" ]; then \
+		echo "FAIL: $$bin (missing x86_inst count: .exp.counter='$$exp_inst' stderr='$$act_inst')"; \
+		echo "       .exp.counter tail:"; tail -n 20 "$$exp_counter"; \
+		echo "       stderr tail:"; tail -n 20 stderr; \
+		exit 1; \
+	fi; \
+	if [ "$$act_inst" -gt "$$exp_inst" ]; then \
+		delta=$$((act_inst - exp_inst)); \
+	else \
+		delta=$$((exp_inst - act_inst)); \
+	fi; \
+	if [ $$((delta * 10)) -gt $$exp_inst ]; then \
+		echo "FAIL: $$bin (x86_inst differs by more than 10%: .exp.counter=$$exp_inst stderr=$$act_inst, delta=$$delta)"; \
+		echo "       stderr tail:"; tail -n 20 stderr; \
+		exit 1; \
+	fi; \
+	echo "    x86_inst: .exp.counter=$$exp_inst stderr=$$act_inst (within 10%)"; \
+	if [ -n "$(value X86_STDOUT_FILTER)" ]; then \
+		$(value X86_STDOUT_FILTER) < "$$exp_out" > exp.norm; \
+		$(value X86_STDOUT_FILTER) < stdout > stdout.norm; \
+		want="exp.norm"; got="stdout.norm"; \
+	else \
+		want="$$exp_out"; got="stdout"; \
+	fi; \
+	if diff -u "$$want" "$$got" > stdout.diff; then \
+		echo "PASS: $$bin"; \
+	else \
+		echo "FAIL: $$bin (stdout differs from $$exp_out)"; \
+		cat stdout.diff; \
+		echo "       stderr tail:"; tail -n 20 stderr; \
+		exit 1; \
+	fi
+endif
 
 SAN ?= asan
 SAN_ERROR_EXIT ?= 99
@@ -2404,21 +1832,16 @@ SAN_PRINTER := $(SAN_OBJDIR)/tcg_printer
 SAN_MAPPER_OBJS  := $(addprefix $(SAN_OBJDIR)/,$(MAPPER_OBJS))
 SAN_PRINTER_OBJS := $(addprefix $(SAN_OBJDIR)/,$(PRINTER_OBJS))
 
-# MSan is clang-only; ASan/UBSan work with either compiler.
 ifeq ($(SAN),msan)
 SAN_CC ?= clang
 else
 SAN_CC ?= gcc
 endif
 
-# Per-sanitizer flag sets.  These must be defined *before* SAN_CFLAGS /
 # SAN_LDFLAGS below, which expand immediately (":=").
-# -fsanitize=undefined is folded into the asan build: it is cheap and catches
-# a different bug class.  Override SAN_FLAGS to tune.
 SAN_FLAGS_asan    := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-optimize-sibling-calls -fno-common
 SAN_FLAGS_ubsan   := -fsanitize=undefined -fno-omit-frame-pointer
 SAN_FLAGS_msan    := -fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer -fPIE
-# MSan additionally needs a PIE link; the others follow the toolchain default.
 ifeq ($(SAN),msan)
 SAN_LDFLAGS_EXTRA := -pie
 else
@@ -2426,24 +1849,13 @@ SAN_LDFLAGS_EXTRA :=
 endif
 SAN_FLAGS         := $(SAN_FLAGS_$(SAN))
 
-# Sanitized builds want at least -O1 (the manuals recommend -O1 as the
-# practical trade-off); everything else from CFLAGS (include paths etc.) is
-# kept as-is.
 SAN_OPT     ?= -O1
 SAN_CFLAGS  := $(subst -O0,$(SAN_OPT),$(CFLAGS)) $(SAN_FLAGS)
 SAN_LDFLAGS := $(SAN_FLAGS)
 
-# Leak detection is OFF by default: this tree links all of LLVM and glib, and
-# LSan would drown the real findings in third-party "leaks".  Turn it on with
-# SAN_LEAKS=1 once the noise is under control (and/or drop an lsan.supp next
-# to the Makefile - it is picked up automatically when present).
 ASAN_DETECT_LEAKS ?= $(if $(filter 1,$(SAN_LEAKS)),1,0)
 LSAN_SUPP         ?= lsan.supp
 
-# Runtime options.  Exported, so they reach the test recipes; harmless when
-# running non-instrumented binaries.  Kept on single lines on purpose: a
-# backslash-continuation inside a make variable becomes a space, which would
-# corrupt the option string.
 export ASAN_OPTIONS := detect_leaks=$(ASAN_DETECT_LEAKS):abort_on_error=0:exitcode=$(SAN_ERROR_EXIT):detect_stack_use_after_return=1:check_initialization_order=1:strict_string_checks=1:print_stacktrace=1
 export UBSAN_OPTIONS := print_stacktrace=1:report_error_type=1
 export MSAN_OPTIONS := exit_code=$(SAN_ERROR_EXIT):halt_on_error=0:print_stacktrace=1:keep_going=1
@@ -2451,7 +1863,6 @@ ifneq ($(wildcard $(LSAN_SUPP)),)
 export LSAN_OPTIONS := suppressions=$(LSAN_SUPP):print_suppressions=0
 endif
 
-# --- sanitized binaries -----------------------------------------------------
 $(SAN_OBJDIR):
 	@mkdir -p "$(SAN_OBJDIR)"
 
@@ -2469,7 +1880,6 @@ $(SAN_PRINTER): $(SAN_PRINTER_OBJS)
 
 san-build: $(SAN_MAPPER) $(SAN_PRINTER)
 
-# Sanity-check the chosen sanitizer before spending time on a build.
 check-san:
 	@case "$(SAN)" in \
 	asan|ubsan|msan) ;; \
@@ -2491,9 +1901,6 @@ check-san:
 	echo "      so expect false positives from inside them."; \
 	fi
 
-# --- sanitizer test entry points -------------------------------------------
-# These just re-run the normal targets with the instrumented binaries, so
-# ONLY=, TEST_ARCH= and REPEAT= keep working.
 test-expand-tcg-ir-san: check-san $(SAN_PRINTER)
 	@$(MAKE) --no-print-directory -f $(TOP_MAKEFILE) \
 	TCG_PRINTER='$(SAN_PRINTER)' EXPAND_STDERR=separate \
@@ -2512,8 +1919,6 @@ test-asm-san: check-san $(SAN_MAPPER)
 	ONLY='$(ONLY)' TEST_ARCH='$(TEST_ARCH)' REPEAT='$(REPEAT)' \
 	test-asm
 
-# All three suites under the sanitizer; -k keeps the remaining suites running
-# if one of them fails.
 test-san: check-san $(SAN_MAPPER) $(SAN_PRINTER)
 	@$(MAKE) --no-print-directory -f $(TOP_MAKEFILE) -k \
 	TCG_MAPPER='$(SAN_MAPPER)' TCG_PRINTER='$(SAN_PRINTER)' \
@@ -2521,36 +1926,7 @@ test-san: check-san $(SAN_MAPPER) $(SAN_PRINTER)
 	ONLY='$(ONLY)' TEST_ARCH='$(TEST_ARCH)' REPEAT='$(REPEAT)' \
 	test
 
-# Default: run all five suites against the plain binaries.
-# Suites 4 and 5 skip themselves (rc=0) when their external QEMU/AOT tools
-# are absent.
 test: test-expand-tcg-ir test-llvm-ir test-asm test-helper test-misc
-
-# ============================================================================
-# Source coverage
-#
-#   make coverage                 # build + run all suites + write report
-#   make cov-build                # only build the instrumented binaries
-#   make cov-run                  # only run the suites (counts accumulate)
-#   make coverage-report          # only (re)generate the report
-#   make cov-reset                # drop accumulated counts, keep binaries
-#   make coverage COV_RUN=0       # report from existing data, do not re-run
-#
-# gcc/gcov based.  --coverage makes every object emit a .gcno at compile time
-# and a .gcda when the binary exits.  Crucially, counts ACCUMULATE across runs,
-# so pushing the whole corpus through the binaries gives one merged picture
-# with no extra merge step.  That is why cov-run can simply invoke the normal
-# `test` target with the instrumented binaries, and why failures are tolerated
-# (-k): a case that crashes or mismatches still contributed its counts.
-#
-# Reports go to ./coverage/.  Backend is picked in this order:
-#   1. gcovr      -> HTML + text summary        (pip install gcovr)
-#   2. lcov/genhtml -> HTML                     (dnf install lcov)
-#   3. plain gcov -> per-file *.gcov text dumps (always available with gcc)
-#
-# Generated sources are excluded by default (they are machine written, so their
-# coverage is noise): adjust with COV_EXCLUDE.
-# ============================================================================
 
 CC ?= gcc
 
@@ -2563,24 +1939,18 @@ COV_PRINTER      := $(COV_DIR)/tcg_printer
 COV_MAPPER_OBJS  := $(addprefix $(COV_DIR)/,$(MAPPER_OBJS))
 COV_PRINTER_OBJS := $(addprefix $(COV_DIR)/,$(PRINTER_OBJS))
 
-# Coverage is most trustworthy at -O0 (with optimisation, lines get merged and
-# the mapping back to source becomes fuzzy).  Everything else from CFLAGS -
-# include paths in particular - is kept.
 COV_CFLAGS  := $(filter-out -O%,$(CFLAGS)) -O0 -g --coverage
 COV_LDFLAGS := --coverage
 
 COV_RUN     ?= 1
 COV_EXCLUDE ?= tests/ lexer.yy.c parser.tab.c helper_lookup.c
 
-# Sources handed to plain gcov in the fallback path (one per object).
 COV_SRC := $(sort $(patsubst $(COV_DIR)/%.o,%.c,$(COV_MAPPER_OBJS) $(COV_PRINTER_OBJS)))
 
-# Which report generators exist on this machine.
 GCOVR  := $(shell command -v gcovr 2>/dev/null)
 LCOV   := $(shell command -v lcov 2>/dev/null)
 GENHTML := $(shell command -v genhtml 2>/dev/null)
 
-# --- instrumented binaries --------------------------------------------------
 $(COV_DIR):
 	@mkdir -p "$(COV_DIR)"
 
@@ -2598,21 +1968,16 @@ $(COV_PRINTER): $(COV_PRINTER_OBJS)
 
 cov-build: $(COV_MAPPER) $(COV_PRINTER)
 
-# --- run the suites with the instrumented binaries --------------------------
-# -k so one failing suite does not stop the other; failures are expected and
-# tolerated here, we want the counts either way.
 cov-run: $(COV_MAPPER) $(COV_PRINTER)
 	-@$(MAKE) --no-print-directory -f $(TOP_MAKEFILE) -k \
 	TCG_MAPPER='$(COV_MAPPER)' TCG_PRINTER='$(COV_PRINTER)' \
 	TEST_ARCH='$(TEST_ARCH)' ONLY='$(ONLY)' \
 	test
 
-# --- drop accumulated counts (binaries stay) --------------------------------
 cov-reset:
 	@rm -f $(COV_DIR)/*.gcda
 	@echo "coverage counters reset ($(COV_DIR)/*.gcda removed)"
 
-# --- report -----------------------------------------------------------------
 coverage-report:
 	@mkdir -p "$(COV_OUT)"
 	@if [ -n "$(GCOVR)" ]; then \
@@ -2639,7 +2004,6 @@ coverage-report:
 	@echo "-------------------------------------------------------------------"
 	@echo "coverage report : $(CURDIR)/$(COV_OUT)"
 
-# --- one-shot ---------------------------------------------------------------
 coverage:
 	@if [ "$(COV_RUN)" = 1 ]; then \
 	$(MAKE) --no-print-directory -f $(TOP_MAKEFILE) cov-run; \
@@ -2648,7 +2012,6 @@ coverage:
 	fi
 	@$(MAKE) --no-print-directory -f $(TOP_MAKEFILE) coverage-report
 
-# Convenience: try to open the HTML report in a browser.
 coverage-open: coverage-report
 	@url="$(CURDIR)/$(COV_OUT)/index.html"; \
 	if [ -f "$$url" ]; then \
@@ -2664,6 +2027,7 @@ coverage-open: coverage-report
 	test-asm test-asm-update test-asm-san \
 	test-helper $(HELPER_CASE_GOALS) \
 	test-misc \
+	x86_64-linux-user-list $(X86_CASE_GOALS) \
 	coverage cov-build cov-run cov-reset coverage-report coverage-open \
 	clean clean-all clean-local clean-qemu-source clean-template \
 	qemu-cpu-sizes qemu-cpu-sizes-distance check-qemu-cpu-size-build \
@@ -2680,11 +2044,6 @@ coverage-open: coverage-report
 	preprocess-extract-user-exec
 
 # ----------------------------------------------------------------------------
-# Pull in the compiler-generated header dependency files (see DEPFLAGS above).
-# -include rather than include: on a fresh checkout no .d exists yet, which is
-# fine - the first build creates them and this make reads them next time.
-# Targets in a .d file are the exact object paths, so prerequisites merge with
-# the pattern rules above regardless of where in the file they are included.
 # ----------------------------------------------------------------------------
 ALL_DEPS := $(sort \
 	$(COMMON_OBJS:.o=.d) $(MAPPER_OBJS:.o=.d) $(PRINTER_OBJS:.o=.d) \

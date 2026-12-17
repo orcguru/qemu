@@ -22,5 +22,6 @@ EXTERNAL:$0x123b:
  mov_i64 loc6,loc0
  xor_i64 loc1,loc1,$0x3f
  clz_i64 loc0,loc0,loc1
+ mov_i64 r13,loc0
  add_i64 rip,rip,$0x1a
  jmp_direct $0x1255

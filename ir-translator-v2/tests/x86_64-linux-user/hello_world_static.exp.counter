@@ -1,0 +1,32 @@
+CPUState Dumper plugin installed
+Registered vCPU exit callback
+
+=== Plugin Exit Summary ===
+Final CPUState available
+  Plugin Statistics:
+    x86_bb: 182869
+    x86_inst: 182869
+    call_default: 111
+    call_qemuaot: 221985
+D   helper_syscall: 16
+D   helper_jit: 63
+D   helper_cpuid: 32
+Q   helper_punpckhdq_xmm: 2
+Q   helper_atomic_cmpxchgl_le: 4
+Q   helper_psrldq_xmm: 7
+Q   helper_cc_compute_c: 2431
+Q   helper_atomic_xchgl_le: 4
+Q   helper_divq_EAX: 4
+Q   helper_divl_EAX: 5
+Q   helper_punpcklwd_xmm: 4
+Q   helper_punpckldq_xmm: 3
+Q   helper_idivq_EAX: 1
+Q   helper_atomic_xchgq_le: 9
+Q   helper_punpcklbw_xmm: 4
+Q   helper_punpcklqdq_xmm: 136
+Q   helper_pshufd_xmm: 4
+Q   helper_atomic_cmpxchgq_le: 7
+Q   helper_cc_compute_nz: 30608
+Q   helper_cc_compute_all: 5794
+Q   helper_pslldq_xmm: 25
+===========================
