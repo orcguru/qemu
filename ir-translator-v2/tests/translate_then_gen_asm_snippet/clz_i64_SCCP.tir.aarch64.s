@@ -1,0 +1,13 @@
+	.file	"qemuaot"
+	.section	.text.Fx123b,"ax",@progbits
+	.globl	Fx123b                          // -- Begin function Fx123b
+	.p2align	2
+	.type	Fx123b,@function
+Fx123b:                                 // @Fx123b
+// %bb.0:                               // %entry
+	add	x3, x3, #26
+	b	Fx1255
+.Lfunc_end0:
+	.size	Fx123b, .Lfunc_end0-Fx123b
+                                        // -- End function
+	.section	".note.GNU-stack","",@progbits

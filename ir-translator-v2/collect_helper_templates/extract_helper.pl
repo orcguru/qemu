@@ -3498,8 +3498,8 @@ sub get_statements
       my $call_target = $func_ptr->{'CALLS'}->{$e}->{'CALL_TARGET'};
       # Hack to remove atomic_trace_rmw_post
       if ($call_target eq "atomic_trace_rmw_post") {
-        # Add void to cancel tail semi-colon
-        $body = $body."void";
+        # To cancel tail semi-colon
+        $body = $body."do {} while(0)";
         $current_pos = $func_ptr->{'CALLS'}->{$e}->{'PAREN_STOP'} + 1;
       } elsif (not exists $funcs{$call_target}) {
         if (&FuncNameIsForeign($call_target)) {
