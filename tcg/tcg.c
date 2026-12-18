@@ -2936,6 +2936,13 @@ static inline TCGReg tcg_regset_first(TCGRegSet d)
     ({ int ret_ = fprintf(__VA_ARGS__); ret_ >= 0 ? ret_ : 0; })
 #endif
 
+#ifdef AOT_IR
+extern unsigned long image_start_code_addr;
+uint64_t aot_ir_last_insn = -1UL;
+bool aot_ir_ghash_insert_jmp_dest_for_next = false;
+extern void ghash_insert_jmp_dest(uintptr_t jmp_dest);
+#endif
+
 void tcg_dump_ops(TCGContext *s, FILE *f, bool have_prefs)
 {
     char buf[128];
@@ -2961,10 +2968,38 @@ void tcg_dump_ops(TCGContext *s, FILE *f, bool have_prefs)
             }
             */
             col += ne_fprintf(f, " $0x%lx:icount:%d:", tcg_get_insn_start_param(op, 0), s->gen_tb->icount);
+#ifdef AOT_IR
+            aot_ir_last_insn = tcg_get_insn_start_param(op, 0);
+            if (aot_ir_ghash_insert_jmp_dest_for_next) {
+                ghash_insert_jmp_dest(image_start_code_addr + aot_ir_last_insn);
+                aot_ir_ghash_insert_jmp_dest_for_next = false;
+            }
+#endif
         } else if (c == INDEX_op_call) {
             const TCGHelperInfo *info = tcg_call_info(op);
             void *func = tcg_call_func(op);
 
+#ifdef AOT_IR
+            if (strcmp(info->name, "ld_i128") == 0 ||
+                strcmp(info->name, "st_i128") == 0 ||
+                strncmp(info->name, "atomic_", 7) == 0) {
+                ghash_insert_jmp_dest(image_start_code_addr + aot_ir_last_insn);
+                aot_ir_ghash_insert_jmp_dest_for_next = true;
+            }
+            if (strncmp(info->name, "vpgather", 8) == 0 ||
+                strncmp(info->name, "vpmaskmovd", 10) == 0 ||
+                strcmp(info->name, "maskmov_xmm") == 0 ||
+                strcmp(info->name, "divb_AL") == 0 ||
+                strcmp(info->name, "divl_EAX") == 0 ||
+                strcmp(info->name, "divq_EAX") == 0 ||
+                strcmp(info->name, "divw_AX") == 0 ||
+                strcmp(info->name, "idivb_AL") == 0 ||
+                strcmp(info->name, "idivl_EAX") == 0 ||
+                strcmp(info->name, "idivq_EAX") == 0 ||
+                strcmp(info->name, "idivw_AX") == 0) {
+                ghash_insert_jmp_dest(image_start_code_addr + aot_ir_last_insn);
+            }
+#endif
             /* variable number of arguments */
             nb_oargs = TCGOP_CALLO(op);
             nb_iargs = TCGOP_CALLI(op);

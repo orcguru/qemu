@@ -1001,6 +1001,7 @@ typedef struct hole_desc {
 uintptr_t branch_left = -1UL;
 uintptr_t branch_right = -1UL;
 GHashTable *bb_split_htable = NULL;
+unsigned long image_start_code_addr = -1UL;
 extern uintptr_t x_load_addr;
 extern unsigned long get_image_start_code(CPUState *cpu);
 extern unsigned long get_image_end_code(CPUState *cpu);
@@ -1026,15 +1027,16 @@ int ghash_contains_jmp_dest(uintptr_t jmp_dest)
     return 0;
 }
 
-static void ghash_insert_jmp_dest(GHashTable *g, uintptr_t jmp_dest)
+void ghash_insert_jmp_dest(uintptr_t jmp_dest);
+void ghash_insert_jmp_dest(uintptr_t jmp_dest)
 {
-    jmp_dest_record_t *r = g_hash_table_lookup(g, (gconstpointer)jmp_dest);
+    jmp_dest_record_t *r = g_hash_table_lookup(bb_split_htable, (gconstpointer)jmp_dest);
     if (!r) {
         r = (jmp_dest_record_t *)malloc(sizeof(jmp_dest_record_t));
         assert(r);
         r->jmp_dest = jmp_dest;
         r->next = NULL;
-        g_hash_table_insert(g, (gpointer)jmp_dest, (gpointer)r);
+        g_hash_table_insert(bb_split_htable, (gpointer)jmp_dest, (gpointer)r);
     } else {
         int found = 0;
         jmp_dest_record_t *last = r;
@@ -1074,6 +1076,7 @@ static void gen_tcg_ir(CPUState *cpu)
     unsigned long start_code = get_image_start_code(cpu);
     unsigned long end_code = get_image_end_code(cpu);
     hole_desc_t *hole_ptr = get_image_hole_desc(cpu);
+    image_start_code_addr = start_code;
     printf("Code region:\n");
     printf("start_code:%lx end_code:%lx\n", start_code, end_code);
     hole_desc_t *hole_tmp = hole_ptr;
@@ -1087,7 +1090,7 @@ static void gen_tcg_ir(CPUState *cpu)
     // Initial loop collects branch destinations that need split
     bb_split_htable = g_hash_table_new(NULL, NULL);
     assert(bb_split_htable);
-    ghash_insert_jmp_dest(bb_split_htable, get_image_entry(cpu));
+    ghash_insert_jmp_dest(get_image_entry(cpu));
 
     // Collect AOT jmp destination if available
     if (aot_log_file) {
@@ -1100,7 +1103,7 @@ static void gen_tcg_ir(CPUState *cpu)
                 assert(ptr);
                 ptr += 7;
                 unsigned long aot_jmp_dest = (unsigned long)strtoll(ptr, NULL, 16);
-                ghash_insert_jmp_dest(bb_split_htable, (start_code + aot_jmp_dest));
+                ghash_insert_jmp_dest((start_code + aot_jmp_dest));
             }
         }
         fclose(file);
@@ -1126,10 +1129,10 @@ static void gen_tcg_ir(CPUState *cpu)
         s.cs_base = cs_base;
         TranslationBlock *tb = tb_gen_code(cpu, s);
         if (tb->jmp_target_addr[0]) {
-            ghash_insert_jmp_dest(bb_split_htable, tb->jmp_target_addr[0]);
+            ghash_insert_jmp_dest(tb->jmp_target_addr[0]);
         }
         if (tb->jmp_target_addr[1]) {
-            ghash_insert_jmp_dest(bb_split_htable, tb->jmp_target_addr[1]);
+            ghash_insert_jmp_dest(tb->jmp_target_addr[1]);
         }
         pc += tb->size;
         if (hole_ptr && pc >= hole_ptr->hole_start) {
