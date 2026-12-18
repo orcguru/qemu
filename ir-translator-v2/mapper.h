@@ -22,6 +22,7 @@ typedef struct StackAlloca {
     LLVMValueRef borrow;
     LLVMValueRef env;
     LLVMValueRef arg_last;
+    LLVMValueRef arg_last_but_one;
 } StackAlloca;
 
 typedef enum TagType {

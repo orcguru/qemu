@@ -629,6 +629,8 @@ LLVMValueRef get_input_val_for_operand(const Operand *op, StackAlloca *stack, co
         return val;
     } else if (op->kind == OP_ARG && op->argidx == -1) {
         return stack->arg_last;
+    } else if (op->kind == OP_ARG && op->argidx == -2) {
+        return stack->arg_last_but_one;
     }
     assert(0);
 }
@@ -991,14 +993,20 @@ LLVMValueRef get_or_add_func_with_default_cc(HelperType h, const UnifiedInstr *u
         assert(u->operands[TCG_CALL_OUT_FLAG_IDX].kind == OP_IMM);
         assert(u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 0 || u->operands[TCG_CALL_PREFIX_COUNT].kind == OP_SLOT);
         int arg_type_idx = 0;
-        for (int i = (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + 1) : TCG_CALL_PREFIX_COUNT);
+        for (int i = (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) : TCG_CALL_PREFIX_COUNT);
              i < u->operand_count; ++i) {
             assert(helper_arg_type[h][arg_type_idx] != LLVMInvalidType);
             arg_types[arg_cnt++] = get_llvm_type(helper_arg_type[h][arg_type_idx++]);
         }
         assert(arg_cnt <= MAX_ADDED_ARGS);
         assert(u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 0 || u->operands[TCG_CALL_PREFIX_COUNT].slot.op_type == helper_return_type[h]);
-        LLVMTypeRef f_type = LLVMFunctionType((helper_return_type[h] ? get_llvm_type(helper_return_type[h]) : LLVMVoidType()), arg_types, arg_cnt, 0);
+
+        LLVMTypeRef RetTy = helper_return_type[h] ? get_llvm_type(helper_return_type[h]) : LLVMVoidType();
+        if (h == helper_ld_i128) {
+            LLVMTypeRef RetElems[2] = {get_llvm_type(LLVMInt64), get_llvm_type(LLVMInt64)};
+            RetTy = LLVMStructType(RetElems, 2, 0);
+        }
+        LLVMTypeRef f_type = LLVMFunctionType(RetTy, arg_types, arg_cnt, 0);
         TF = LLVMAddFunction(g_module, helper_str[h], f_type);
     }
     return TF;
@@ -1142,6 +1150,7 @@ static StackAlloca *setup_stack(TcgContext *ctx, LLVMValueRef F, FuncInstrList *
     }
     stack->env = get_env(F);
     stack->arg_last = LLVMGetParam(F, (LLVMCountParams(F) - 1));
+    stack->arg_last_but_one = LLVMGetParam(F, (LLVMCountParams(F) - 2));
     if (g_qemu_aot_env_reg_aot) {
         setup_env_for_stack_switch(g_builder, stack, "setup_stack");
     }

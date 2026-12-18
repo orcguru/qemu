@@ -78,7 +78,8 @@ static inline void clear_mask(uint64_t *dst, const uint64_t *src, int words) {
 static inline int get_first_input_idx_on_call(const UnifiedInstr *u) {
     assert(u->operand_count >= TCG_CALL_OUT_FLAG_IDX &&
            u->operands[TCG_CALL_OUT_FLAG_IDX].kind == OP_IMM);
-    return u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + 1) : TCG_CALL_PREFIX_COUNT;
+    return u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ?
+          (TCG_CALL_PREFIX_COUNT + u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) : TCG_CALL_PREFIX_COUNT;
 }
 
 static inline char *assemble_name_1(char *buffer, int size, const char *p1) {

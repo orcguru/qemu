@@ -838,15 +838,14 @@ int get_vector_spill_info(const UnifiedInstr *u,
  * template trampoline with next_call
  * sub-qemuaot-func with return_value
  */
-void setup_additional_param(FuncInstrList *f, HelperType h, bool with_nc, bool with_rv, LLVMType rv_type) {
+void setup_additional_param(FuncInstrList *f, HelperType h, bool with_nc, int with_rv_cnt, LLVMType rv_type) {
     int collapsed_arg_cnt = 0;
     int cnt = 0;
     for (; collapsed_arg_cnt < MAX_ADDED_ARGS && helper_template_arg_type[h][collapsed_arg_cnt] != LLVMInvalidType; ++collapsed_arg_cnt) ;
     cnt = collapsed_arg_cnt;
     if (with_nc)
         cnt += 1;
-    if (with_rv)
-        cnt += 1;
+    cnt += with_rv_cnt;
     f->added_param_count = cnt;
     f->added_param_type = (LLVMType *)malloc(cnt * sizeof(LLVMType));
     f->added_param_name = (const char **)malloc(cnt * sizeof(const char *));
@@ -858,7 +857,7 @@ void setup_additional_param(FuncInstrList *f, HelperType h, bool with_nc, bool w
         f->added_param_name[idx] = "nc";
         idx += 1;
     }
-    if (with_rv) {
+    for (int i = 0; i < with_rv_cnt; ++i) {
         f->added_param_type[idx] = rv_type;
         f->added_param_name[idx] = "rv";
         idx += 1;
@@ -916,15 +915,23 @@ void add_spill_load_vector(TcgContext *ctx,
 }
 
 static void move_rv_to_next(TcgContext *ctx, const UnifiedInstr *orig_u, UnifiedInstr *update_u) {
+    assert(update_u->operands[TCG_CALL_OUT_FLAG_IDX].kind == OP_IMM);
     int nfidx = lookup_next_func_idx(ctx, orig_u);
+    int op_idx = TCG_CALL_PREFIX_COUNT;
+    if (update_u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 2) {
+        EMIT_INSTR_BEFORE(ctx, &(ctx->llvm_func_set.lists[nfidx].head), &(ctx->llvm_func_set.lists[nfidx].tail), ctx->llvm_func_set.lists[nfidx].head, mov_i64, 0, 0,
+            SLOT_OP_EXTRA(update_u->operands[op_idx].slot.type, update_u->operands[op_idx].slot.idx, update_u->operands[op_idx].slot.op_type),
+            ARG_OP(-2));
+        op_idx += 1;
+    }
     EMIT_INSTR_BEFORE(ctx, &(ctx->llvm_func_set.lists[nfidx].head), &(ctx->llvm_func_set.lists[nfidx].tail), ctx->llvm_func_set.lists[nfidx].head, mov_i64, 0, 0,
-        SLOT_OP_EXTRA(update_u->operands[TCG_CALL_PREFIX_COUNT].slot.type, update_u->operands[TCG_CALL_PREFIX_COUNT].slot.idx, update_u->operands[TCG_CALL_PREFIX_COUNT].slot.op_type),
+        SLOT_OP_EXTRA(update_u->operands[op_idx].slot.type, update_u->operands[op_idx].slot.idx, update_u->operands[op_idx].slot.op_type),
         ARG_OP(-1));
-    setup_additional_param(&(ctx->llvm_func_set.lists[nfidx]), not_a_helper, false/*with_nc*/, true/*with_rv*/, update_u->operands[TCG_CALL_PREFIX_COUNT].slot.op_type);
-    memmove(&update_u->operands[TCG_CALL_PREFIX_COUNT], &update_u->operands[TCG_CALL_PREFIX_COUNT + 1],
-           (update_u->operand_count - TCG_CALL_PREFIX_COUNT - 1) * sizeof(Operand));
+    setup_additional_param(&(ctx->llvm_func_set.lists[nfidx]), not_a_helper, false/*with_nc*/, update_u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val/*with_rv*/, update_u->operands[TCG_CALL_PREFIX_COUNT].slot.op_type);
+    memmove(&update_u->operands[TCG_CALL_PREFIX_COUNT], &update_u->operands[TCG_CALL_PREFIX_COUNT + update_u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val],
+           (update_u->operand_count - TCG_CALL_PREFIX_COUNT - update_u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) * sizeof(Operand));
+    update_u->operand_count -= update_u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val;
     update_u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val = 0;
-    update_u->operand_count -= 1;
 }
 
 void expand_call_template_wo_exception(TcgContext *ctx) {
@@ -1082,7 +1089,7 @@ int create_trampoline_for_inline_exception(TcgContext *ctx,
         }
     }
     // Setup additional arguments
-    setup_additional_param(&result, h, true/*nc*/, false/*rv*/, LLVMInvalidType);
+    setup_additional_param(&result, h, true/*nc*/, 0/*rv*/, LLVMInvalidType);
     int func_idx = get_next_func_list_idx(ctx);
 
     // Store all GP registers to ENV
@@ -1458,11 +1465,22 @@ int create_trampoline_for_runtime(TcgContext *ctx,
     if (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) {
         // - tail_call_qemuaot next,helper_out
         // tail_call_qemuaot OP_LASTARG,helper_out
-        EMIT_INSTR_APPEND_LIST(ctx, &result, tail_call_qemuaot, 0, 0,
-            ARG_OP(-1),
-            IMM_OP(0),
-            IMM_OP(0),
-            SLOT_OP_EXTRA(u->operands[TCG_CALL_PREFIX_COUNT].slot.type, u->operands[TCG_CALL_PREFIX_COUNT].slot.idx, u->operands[TCG_CALL_PREFIX_COUNT].slot.op_type));
+        if (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 1) {
+            EMIT_INSTR_APPEND_LIST(ctx, &result, tail_call_qemuaot, 0, 0,
+                ARG_OP(-1),
+                IMM_OP(0),
+                IMM_OP(0),
+                SLOT_OP_EXTRA(u->operands[TCG_CALL_PREFIX_COUNT].slot.type, u->operands[TCG_CALL_PREFIX_COUNT].slot.idx, u->operands[TCG_CALL_PREFIX_COUNT].slot.op_type));
+        } else if (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 2) {
+            EMIT_INSTR_APPEND_LIST(ctx, &result, tail_call_qemuaot, 0, 0,
+                ARG_OP(-1),
+                IMM_OP(0),
+                IMM_OP(0),
+                SLOT_OP_EXTRA(u->operands[TCG_CALL_PREFIX_COUNT].slot.type, u->operands[TCG_CALL_PREFIX_COUNT].slot.idx, u->operands[TCG_CALL_PREFIX_COUNT].slot.op_type),
+                SLOT_OP_EXTRA(u->operands[TCG_CALL_PREFIX_COUNT + 1].slot.type, u->operands[TCG_CALL_PREFIX_COUNT + 1].slot.idx, u->operands[TCG_CALL_PREFIX_COUNT + 1].slot.op_type));
+        } else {
+            assert(0);
+        }
     } else {
         // - tail_call_qemuaot next
         // tail_call_qemuaot OP_LASTARG

@@ -874,7 +874,7 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
         loaded_fn = LLVMBuildLoad2(builder, LLVMPointerType(f_type, 0), stack->tmp.alloca[func_slot], assemble_name_2(&var_name[0], sizeof(var_name), prefix, "loaded_fn"));
     } else {
         assert(u->operands[0].kind == OP_ARG && u->operands[0].argidx == -1);
-        for (int i = (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + 1) : TCG_CALL_PREFIX_COUNT);
+        for (int i = (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) : TCG_CALL_PREFIX_COUNT);
              i < u->operand_count; ++i) {
             assert(u->operands[i].kind == OP_SLOT);
             arg_types[arg_cnt++] = get_llvm_type(u->operands[i].slot.op_type);
@@ -907,7 +907,7 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
     }
     call_args[arg_cnt++] = LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT));
     assert(u->operands[TCG_CALL_OUT_FLAG_IDX].kind == OP_IMM);
-    for (int i = (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + 1) : TCG_CALL_PREFIX_COUNT);
+    for (int i = (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) : TCG_CALL_PREFIX_COUNT);
          i < u->operand_count; ++i) {
         if (u->operands[i].kind == OP_ENV && u->operands[i].env.offset == 0) {
             call_args[arg_cnt++] = LLVMBuildPtrToInt(builder, stack->env, get_llvm_type(LLVMInt64), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "env"));
@@ -942,9 +942,13 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
     if (is_tail) {
         LLVMBuildRetVoid(builder);
     }
-    if (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) {
-        assert(u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val);
+    if (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 1) {
         do_store(&u->operands[TCG_CALL_PREFIX_COUNT], call_inst, stack, prefix, false);
+    } else if (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 2) {
+        LLVMValueRef ret0 = LLVMBuildExtractValue(builder, call_inst, 0, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "low"));
+        do_store(&u->operands[TCG_CALL_PREFIX_COUNT], ret0, stack, prefix, false);
+        LLVMValueRef ret1 = LLVMBuildExtractValue(builder, call_inst, 1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "high"));
+        do_store(&u->operands[TCG_CALL_PREFIX_COUNT + 1], ret1, stack, prefix, false);
     }
 }
 
@@ -956,7 +960,7 @@ void translate_call_default(LLVMBuilderRef builder, LLVMValueRef F, FuncInstrLis
     LLVMValueRef call_args[MAX_ADDED_ARGS] = {NULL};
     int arg_cnt = 0;
     assert(u->operands[TCG_CALL_OUT_FLAG_IDX].kind == OP_IMM);
-    for (int i = (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + 1) : TCG_CALL_PREFIX_COUNT);
+    for (int i = (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) : TCG_CALL_PREFIX_COUNT);
          i < u->operand_count; ++i) {
         if (u->operands[i].kind == OP_ENV && u->operands[i].env.offset == 0) {
             call_args[arg_cnt++] = LLVMBuildPtrToInt(builder, stack->env, get_llvm_type(LLVMInt64), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "env"));
@@ -1003,9 +1007,13 @@ void translate_call_default(LLVMBuilderRef builder, LLVMValueRef F, FuncInstrLis
         LLVMSetTailCall(call_inst, 1);
         LLVMBuildRetVoid(builder);
     }
-    if (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) {
-        assert(u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val);
+    if (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 1) {
         do_store(&u->operands[TCG_CALL_PREFIX_COUNT], call_inst, stack, prefix, false);
+    } else if (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 2) {
+        LLVMValueRef ret0 = LLVMBuildExtractValue(builder, call_inst, 0, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "low"));
+        do_store(&u->operands[TCG_CALL_PREFIX_COUNT], ret0, stack, prefix, false);
+        LLVMValueRef ret1 = LLVMBuildExtractValue(builder, call_inst, 1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "high"));
+        do_store(&u->operands[TCG_CALL_PREFIX_COUNT + 1], ret1, stack, prefix, false);
     }
 }
 

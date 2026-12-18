@@ -1418,21 +1418,23 @@ test-helper: $(TCG_MAPPER)
 	exit $$rc
 
 # ============================================================================
-# Suite 5: tests/misc  (end-to-end counter check via qemu-x86_64 stdout)
+# Suite 5: tests/misc  (end-to-end counter check via qemu-x86_64 stderr)
 # <name>.tir + <name>.exp, same AOT pipeline as suite 4 (see AOT_STAGE below),
-# but tcg_mapper -c enables counters, the -plugin prints them, and STDOUT is
-# the authoritative result. No *-update target; expectation is stable.
+# but tcg_mapper -c enables counters and the -plugin prints them on STDERR,
+# which is therefore the authoritative result compared against the .exp.
+# No *-update target; expectation is stable.
 # .exp has TWO forms, auto-selected (MISC_STDOUT_EXACT=1|0 forces one):
-#   (a) EXACT OUTPUT (no STDOUT: directives): every non-blank, non-comment line
-#       is the expected stdout, in order; diff -u against <name>.qemu.out.
+#   (a) EXACT OUTPUT (no directives): every non-blank, non-comment line is the
+#       expected stderr, in order; diff -u against <name>.qemu.err.
 #       Trailing CR/blanks and BLANK LINES anywhere are ignored on both sides
 #       (MISC_STDOUT_IGNORE_BLANK=0 makes blank lines significant); leading
 #       indentation is preserved. This is the form counter.exp uses.
-#   (b) STDOUT:<text> / STDOUT_LITERAL: / STDOUT_CONTAINS:  literal substring
-#       STDOUT_REGEX:<ere> / STDOUT_RE:                    POSIX ERE line match
+#   (b) STDERR:<text> / STDERR_LITERAL: / STDERR_CONTAINS:  literal substring
+#       STDERR_REGEX:<ere> / STDERR_RE:                    POSIX ERE line match
+#       Old STDOUT:/STDOUT_* names are accepted as aliases for compatibility.
 #       All directives must match (AND); other lines ignored in this mode.
 # qemu exits non-zero by design; only recorded in <name>.qemu.exitcode unless
-# MISC_QEMU_STRICT=1. stdbuf -e 0 -o 0 guarantees the redirected stdout file
+# MISC_QEMU_STRICT=1. stdbuf -e 0 -o 0 guarantees the redirected stderr file
 # gets the messages before qemu disappears.
 # Overrides (ordinary make variables, inherited by test-san/coverage):
 #   MISC_MAPPER_FLAGS=-c   MISC_QEMU=$(HELPER_QEMU)
@@ -1441,7 +1443,7 @@ test-helper: $(TCG_MAPPER)
 #   MISC_EXAMPLE=$(HELPER_DIR)/example   ONLY=<substring>
 # Artifacts under tests/misc/out/: scratch/<name>/, <name>.qemu.{out,err},
 # <name>.qemu.exitcode, <name>.{mapper,link,maps,cp,example}.{out,err},
-# <name>.stdout.{lit,re,exact,exp.norm,act.norm,diff}.
+# <name>.stderr.{lit,re,exact,exp.norm,act.norm,diff}.
 # ----------------------------------------------------------------------------
 
 MISC_DIR        := tests/misc
@@ -1500,6 +1502,7 @@ test-misc: $(TCG_MAPPER)
 	echo "qemu                  : $(MISC_QEMU)"; \
 	echo "qemu plugin           : $(if $(strip $(MISC_QEMU_PLUGIN)),$(MISC_QEMU_PLUGIN),(none))"; \
 	echo "stdio wrapper         : $(if $(strip $(MISC_QEMU_STDBUF)),$(MISC_QEMU_STDBUF),(none))"; \
+	echo "result source         : qemu stderr ($(MISC_OUT)/<name>.qemu.err)"; \
 	echo "exact blank lines     : $(if $(filter 1,$(MISC_DROP_BLANK_FLAG)),ignored in diff,significant)"; \
 	echo "==================================================================="; \
 	qemu_prefix="$(MISC_QEMU_STDBUF)"; \
@@ -1521,12 +1524,12 @@ test-misc: $(TCG_MAPPER)
 			if [ ! -f "$$exp" ]; then \
 				echo "SKIP: $$tir (no $$exp)"; exit 2; \
 			fi; \
-			stdlit="$(MISC_OUT)/$$name.stdout.lit"; \
-			stdre="$(MISC_OUT)/$$name.stdout.re"; \
-			exact="$(MISC_OUT)/$$name.stdout.exact"; \
-			stdexp="$(MISC_OUT)/$$name.stdout.exp.norm"; \
-			sdact="$(MISC_OUT)/$$name.stdout.act.norm"; \
-			stddiff="$(MISC_OUT)/$$name.stdout.diff"; \
+			stdlit="$(MISC_OUT)/$$name.stderr.lit"; \
+			stdre="$(MISC_OUT)/$$name.stderr.re"; \
+			exact="$(MISC_OUT)/$$name.stderr.exact"; \
+			stdexp="$(MISC_OUT)/$$name.stderr.exp.norm"; \
+			sdact="$(MISC_OUT)/$$name.stderr.act.norm"; \
+			stddiff="$(MISC_OUT)/$$name.stderr.diff"; \
 			: > "$$stdlit"; : > "$$stdre"; : > "$$exact"; \
 			n=0; nb=0; \
 			while IFS= read -r raw || [ -n "$$raw" ]; do \
@@ -1536,12 +1539,13 @@ test-misc: $(TCG_MAPPER)
 				key=$${line%%:*}; \
 				key_up=$$(printf '%s' "$$key" | sed 's/[[:space:]]//g' | tr 'a-z' 'A-Z'); \
 				case "$$key_up" in \
+					STDERR|STDERR_LITERAL|STDERR_CONTAINS|STDERR_REGEX|STDERR_RE|\
 					STDOUT|STDOUT_LITERAL|STDOUT_CONTAINS|STDOUT_REGEX|STDOUT_RE) \
 						want=$${line#*:}; \
 						want=$$(printf '%s' "$$want" | sed 's/^[[:space:]]*//; s/[[:space:]]*$$//'); \
 						[ -n "$$want" ] || continue; \
 						case "$$key_up" in \
-							STDOUT_REGEX|STDOUT_RE) printf '%s\n' "$$want" >> "$$stdre" ;; \
+							STDERR_REGEX|STDERR_RE|STDOUT_REGEX|STDOUT_RE) printf '%s\n' "$$want" >> "$$stdre" ;; \
 							*) printf '%s\n' "$$want" >> "$$stdlit" ;; \
 						esac; \
 						n=$$((n+1)); continue ;; \
@@ -1555,15 +1559,15 @@ test-misc: $(TCG_MAPPER)
 			fi; \
 			if [ "$$exact_mode" = 1 ]; then \
 				if [ "$$nb" -eq 0 ]; then \
-					echo "FAIL: $$tir (no expected stdout lines in $$exp)"; exit 1; \
+					echo "FAIL: $$tir (no expected stderr lines in $$exp)"; exit 1; \
 				fi; \
-				echo "    .exp: exact-output mode ($$nb line(s))"; \
+				echo "    .exp: exact-output mode ($$nb line(s), stderr)"; \
 			else \
 				if [ "$$n" -eq 0 ]; then \
-					echo "FAIL: $$tir (no STDOUT: expectations in $$exp; use MISC_STDOUT_EXACT=1 for exact output)"; exit 1; \
+					echo "FAIL: $$tir (no STDERR:/STDOUT: expectations in $$exp; use MISC_STDOUT_EXACT=1 for exact output)"; exit 1; \
 				fi; \
-				echo "    .exp: $$n stdout expectation(s)"; \
-				[ "$$nb" -eq 0 ] || echo "       note: $$nb non-directive line(s) ignored (STDOUT: mode)"; \
+				echo "    .exp: $$n stderr expectation(s)"; \
+				[ "$$nb" -eq 0 ] || echo "       note: $$nb non-directive line(s) ignored (directive mode)"; \
 			fi; \
 			outdir="$(MISC_OUT)"; fail_rc=1; \
 			link_obj="$(MISC_LINK_OBJ)"; example="$(MISC_EXAMPLE)"; \
@@ -1582,11 +1586,12 @@ test-misc: $(TCG_MAPPER)
 			fi; \
 			if [ "$$exact_mode" = 1 ]; then \
 				awk -v dropblank='$(MISC_DROP_BLANK_FLAG)' '{sub(/\r$$/,""); sub(/[ \t]+$$/,""); lines[NR]=$$0} END{last=NR; while(last>0 && lines[last]=="") last--; for(i=1;i<=last;i++){if(dropblank!="1" || lines[i]!="") print lines[i]}}' "$$exact" > "$$stdexp"; \
-				awk -v dropblank='$(MISC_DROP_BLANK_FLAG)' '{sub(/\r$$/,""); sub(/[ \t]+$$/,""); lines[NR]=$$0} END{last=NR; while(last>0 && lines[last]=="") last--; for(i=1;i<=last;i++){if(dropblank!="1" || lines[i]!="") print lines[i]}}' "$$stdout" > "$$sdact"; \
+				awk -v dropblank='$(MISC_DROP_BLANK_FLAG)' '{sub(/\r$$/,""); sub(/[ \t]+$$/,""); lines[NR]=$$0} END{last=NR; while(last>0 && lines[last]=="") last--; for(i=1;i<=last;i++){if(dropblank!="1" || lines[i]!="") print lines[i]}}' "$$stderr" > "$$sdact"; \
 				if ! diff -u "$$stdexp" "$$sdact" > "$$stddiff"; then \
-					echo "FAIL: $$tir (qemu stdout differs from $$exp)"; \
+					echo "FAIL: $$tir (qemu stderr differs from $$exp)"; \
 					cat "$$stddiff"; \
-					echo "       qemu stderr tail:"; tail -n 20 "$$stderr"; \
+					echo "       qemu stderr tail (compared):"; tail -n 20 "$$stderr"; \
+					echo "       qemu stdout tail:"; tail -n 20 "$$stdout"; \
 					exit 1; \
 				fi; \
 				echo "PASS: $$tir"; \
@@ -1596,7 +1601,7 @@ test-misc: $(TCG_MAPPER)
 			while IFS= read -r want || [ -n "$$want" ]; do \
 				[ -n "$$want" ] || continue; \
 				printf 'literal: %s\n' "$$want" >> "$$stdexp"; \
-				if grep -F -q -- "$$want" "$$stdout"; then \
+				if grep -F -q -- "$$want" "$$stderr"; then \
 					printf 'literal: %s\n' "$$want" >> "$$sdact"; \
 				else \
 					printf 'literal: <MISSING> %s\n' "$$want" >> "$$sdact"; \
@@ -1605,17 +1610,17 @@ test-misc: $(TCG_MAPPER)
 			while IFS= read -r want || [ -n "$$want" ]; do \
 				[ -n "$$want" ] || continue; \
 				printf 'regex: %s\n' "$$want" >> "$$stdexp"; \
-				if grep -E -q -- "$$want" "$$stdout"; then \
+				if grep -E -q -- "$$want" "$$stderr"; then \
 					printf 'regex: %s\n' "$$want" >> "$$sdact"; \
 				else \
 					printf 'regex: <MISSING> %s\n' "$$want" >> "$$sdact"; \
 				fi; \
 			done < "$$stdre"; \
 			if ! diff -u "$$stdexp" "$$sdact" > "$$stddiff"; then \
-				echo "FAIL: $$tir (stdout expectation not found)"; \
+				echo "FAIL: $$tir (stderr expectation not found)"; \
 				cat "$$stddiff"; \
+				echo "       qemu stderr tail (compared):"; tail -n 20 "$$stderr"; \
 				echo "       qemu stdout tail:"; tail -n 20 "$$stdout"; \
-				echo "       qemu stderr tail:"; tail -n 20 "$$stderr"; \
 				exit 1; \
 			fi; \
 			echo "PASS: $$tir"; \

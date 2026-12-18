@@ -1923,8 +1923,7 @@ const LLVMType helper_return_type[HELPER_MAX] = {
     [helper_ctpop_i64] = LLVMInt64,
     [helper_lookup_tb_ptr] = LLVMInt64,
     [helper_memset] = LLVMInt64,
-    //We should not observe this helper
-    //[helper_ld_i128] = LLVMInt128,
+    [helper_ld_i128] = LLVMInt64,
     [helper_atomic_cmpxchgb] = LLVMInt32,
     [helper_atomic_cmpxchgw_be] = LLVMInt32,
     [helper_atomic_cmpxchgw_le] = LLVMInt32,
