@@ -341,7 +341,6 @@ if (@out_buffer) {
 }
 
 `ls $ARGV[0].splits/*.ir | parallel $script_folder/update_alignment.pl`;
-`ls $ARGV[0].splits/*.ir | parallel $script_folder/update_unaligned_scalar_memory.pl`;
 open OUT, "> $ARGV[0].splits/END.hex" or die "Cannot open $ARGV[0].splits/END.hex for write!\n";
 print OUT "$current_block_x86_offset\n";
 close OUT;
