@@ -514,6 +514,7 @@ static void alog(Aot *a, const char *fmt, ...)
     char line[1100];
     snprintf(line, sizeof line, "load_aot_elf: %s", buf);
     a->log(line);
+    a->log("\n");
 }
 #define AOT_ERR(a, ...) do { alog((a), "error: " __VA_ARGS__); goto fail; } while (0)
 
