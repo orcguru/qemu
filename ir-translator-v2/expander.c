@@ -1438,6 +1438,17 @@ int create_trampoline_for_runtime(TcgContext *ctx,
 
     // Load all GP registers from ENV
     for (int r = rax; r < XREG_MAX; ++r) {
+        bool skip_reload = false;
+        if (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) {
+            for (int i = TCG_CALL_PREFIX_COUNT; i < (TCG_CALL_PREFIX_COUNT + u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val); ++i) {
+                if (u->operands[i].kind == OP_SLOT && u->operands[i].slot.type == SUB_SLOT_XREG && u->operands[i].slot.idx == r) {
+                    skip_reload = true;
+                }
+            }
+        }
+        if (skip_reload) {
+            continue;
+        }
         uint64_t off = env_regs_offset[r];
         LLVMType ty = env_regs_type[r];
         if (ty == LLVMInt64) {

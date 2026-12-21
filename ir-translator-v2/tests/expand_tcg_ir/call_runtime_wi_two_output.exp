@@ -1,15 +1,15 @@
 FINAL:0x0 EXT:
 FUNC:0 N0
 add_i64 [t0],rsp,0xffffffffffffffc0
-func_addr t4,0x0,0x2
-func_addr t5,0x0,0x1
-tail_call_qemuaot t4,env,t0,0x42,t5 VEC_ARGS:
+func_addr t2,0x0,0x2
+func_addr t3,0x0,0x1
+tail_call_qemuaot t2,env,t0,0x42,t3 VEC_ARGS:
 
 FUNC:0 N1
-mov_i64 [t2],__last_arg__
-mov_i64 [t1],__last_but_one_arg__
-mov_i64 [t0],t1
-mov_i64 [t3],t2
+mov_i64 [cc_dst],__last_arg__
+mov_i64 [cc_src],__last_but_one_arg__
+mov_i64 [t0],cc_src
+mov_i64 [t1],cc_dst
 
 FUNC:trampoline_helper_ld_i128 N2
 st_i64 rax,env
@@ -60,7 +60,7 @@ st_vec v128,e8,v24,env:0x660
 st_vec v128,e8,v25,env:0x670
 st_vec v128,e8,v26,env:0x6a0
 st_vec v128,e8,v27,env:0x6b0
-call_default helper_ld_i128,[t1],[t2],arg0,arg1,arg2
+call_default helper_ld_i128,[cc_src],[cc_dst],arg0,arg1,arg2
 ld_i64 [rax],env
 ld_i64 [rcx],env:0x8
 ld_i64 [rdx],env:0x10
@@ -77,8 +77,6 @@ ld_i64 [r12],env:0x60
 ld_i64 [r13],env:0x68
 ld_i64 [r14],env:0x70
 ld_i64 [r15],env:0x78
-ld_i64 [cc_src],env:0x98
-ld_i64 [cc_dst],env:0x90
 ld_i32 [cc_op],env:0xa8
 ld_i64 [rip],env:0x80
 ld_vec v128,e8,[v0],env:0x360
@@ -109,5 +107,5 @@ ld_vec v128,e8,[v24],env:0x660
 ld_vec v128,e8,[v25],env:0x670
 ld_vec v128,e8,[v26],env:0x6a0
 ld_vec v128,e8,[v27],env:0x6b0
-tail_call_qemuaot __last_arg__,t1,t2 VEC_ARGS:
+tail_call_qemuaot __last_arg__,cc_src,cc_dst VEC_ARGS:
 

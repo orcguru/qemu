@@ -909,8 +909,9 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
     assert(u->operands[TCG_CALL_OUT_FLAG_IDX].kind == OP_IMM);
     for (int i = (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) : TCG_CALL_PREFIX_COUNT);
          i < u->operand_count; ++i) {
-        if (u->operands[i].kind == OP_ENV && u->operands[i].env.offset == 0) {
-            call_args[arg_cnt++] = LLVMBuildPtrToInt(builder, stack->env, get_llvm_type(LLVMInt64), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "env"));
+        if (u->operands[i].kind == OP_ENV) {
+            LLVMValueRef env_val = LLVMBuildPtrToInt(builder, stack->env, get_llvm_type(LLVMInt64), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "env_val"));
+            call_args[arg_cnt++] = LLVMBuildAdd(builder, env_val, LLVMConstInt(get_llvm_type(LLVMInt64), u->operands[i].env.offset, 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "env_pointer"));
         } else if (u->operands[i].kind == OP_ARG) {
             if (u->operands[i].argidx == -1) {
                 call_args[arg_cnt++] = LLVMGetParam(F, (LLVMCountParams(F) - 1));

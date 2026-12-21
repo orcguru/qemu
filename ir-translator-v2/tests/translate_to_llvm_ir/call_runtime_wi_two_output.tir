@@ -18,7 +18,5 @@ XMM_t0:$0xb60
 
 EXTERNAL:$0x0:
 add_i64 loc2,rsp,$0xffffffffffffffc0
-call ld_i128,$0x2,$2,loc9,loc10,env,loc2,$0x42
-mov_i64 rax,loc9
-mov_i64 rbx,loc10
+call ld_i128,$0x2,$2,cc_src,cc_dst,env,loc2,$0x42
 jmp_direct $0x2
