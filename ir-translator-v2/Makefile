@@ -1663,10 +1663,16 @@ test-misc: $(TCG_MAPPER)
 # The search assumes N=0 (all 1s1b) PASSes and N=<default func count> FAILs,
 # then binary-searches the smallest FAIL N. Every trial's N, result, rc and
 # COMBINE_SUMMARY go to tests/x86_64-linux-user/out/bisect-<name>.history, with
-# full logs in out/bisect-<name>.trials/. BISECT_MAX= caps the upper bound,
-# BISECT_REFRESH=1 regenerates the two cached .tir inputs. History and trial
-# logs live under out/, so `make clean` removes them - copy them out first if
-# you need to keep a session.
+# full logs in out/bisect-<name>.trials/. After EACH trial the whole scratch
+# folder (cached .tir inputs, combine.out, .tir.splits with .ir/.o/build.log,
+# .aot, stdout, stderr, stdout.diff, qemu.exitcode, ...) is copied to
+#   out/bisect-<name>.trials/scratch-<session>-<N>/
+# so every attempt's files survive for offline result checking; the history
+# line and console output both name that snapshot, and each snapshot carries a
+# BISECT_SNAPSHOT_INFO (session, N, result, rc, log path). BISECT_MAX= caps the upper
+# bound, BISECT_REFRESH=1 regenerates the two cached .tir inputs. History, logs
+# and snapshots live under out/, so `make clean` removes them - copy them out
+# first if you need to keep a session.
 #
 # Case selection: every regular x86-64 ELF executable directly under
 # tests/x86_64-linux-user/ (excluding *.exp.*) is detected at parse time with
@@ -1929,6 +1935,7 @@ $(X86_BISECT_GOALS): x86_64-linux-user-bisect-%: $(X86_DIR)/% $(TCG_MAPPER)
 		echo "    bisect: reusing cached $$name.tir / $$name.1s1b.tir (BISECT_REFRESH=1 to regenerate)"; \
 	fi; \
 	echo "    bisect: BISECT_N=$(BISECT_N)"; \
+	echo "    bisect: scratch: $$scratch"; \
 	if ! $(X86_COMBINE_SPLITTER) "$$name.tir" "$$name.1s1b.tir" "$(BISECT_N)" "./$$name.tir.splits" 0 > combine.out 2> combine.err; then \
 		echo "FAIL: $$bin (combine_split_tcg_ir.pl - see $$scratch/combine.err)"; \
 		tail -n 20 combine.err; exit 1; \
@@ -1951,25 +1958,35 @@ $(X86_BISECT_SEARCH_GOALS): x86_64-linux-user-bisect-search-%: $(X86_DIR)/% $(TC
 	hist="$(X86_OUT)/bisect-$$name.history"; \
 	trials="$(X86_OUT)/bisect-$$name.trials"; \
 	mkdir -p "$(X86_OUT)" "$$trials" || exit 1; \
-	echo "=== bisect session $$(date '+%F %T') name=$$name ===" >> "$$hist"; \
+	session=$$(date '+%Y%m%d-%H%M%S')-$$$$; \
+	echo "=== bisect session $$session $$(date '+%F %T') name=$$name ===" >> "$$hist"; \
 	echo "==================================================================="; \
 	echo "x86_64-linux-user bisect search: $$name"; \
 	echo "default ir qemu    : $(X86_IR_QEMU)"; \
 	echo "1s1b ir qemu       : $(X86_IR_QEMU_1S1B)"; \
 	echo "combine splitter   : $(X86_COMBINE_SPLITTER)"; \
 	echo "history            : $$hist"; \
+	echo "scratch snapshots   : $$trials/scratch-$$session-<N>/"; \
 	echo "==================================================================="; \
 	trial() { \
 		n="$$1"; log="$$trials/trial-$$n.log"; \
+		snap="$$trials/scratch-$$session-$$n"; \
 		$(MAKE) --no-print-directory -f $(TOP_MAKEFILE) x86_64-linux-user-bisect-$$name BISECT_N="$$n" > "$$log" 2>&1; \
 		rc=$$?; \
+		rm -rf "$$snap"; \
+		if [ -d "$$scratch" ]; then \
+			cp -a "$$scratch" "$$snap" 2>> "$$log" || echo "WARNING: scratch snapshot failed: $$scratch -> $$snap" >> "$$log"; \
+		else \
+			echo "WARNING: no scratch dir to snapshot: $$scratch" >> "$$log"; \
+		fi; \
 		if grep -q '^PASS: ' "$$log"; then r=PASS; \
 		elif grep -q '^FAIL: ' "$$log"; then r=FAIL; \
 		else r=ERROR; fi; \
 		TRIAL_RESULT="$$r"; \
+		{ echo "session=$$session"; echo "N=$$n"; echo "result=$$r"; echo "rc=$$rc"; echo "log=$$log"; } > "$$snap/BISECT_SNAPSHOT_INFO" 2>/dev/null || true; \
 		TRIAL_DETAIL=$$(grep -E '^COMBINE_SUMMARY|^FAIL:' "$$log" | tr '\n' ' ' | cut -c1-400); \
-		printf '%s N=%s result=%s rc=%s %s\n' "$$(date '+%F %T')" "$$n" "$$r" "$$rc" "$$TRIAL_DETAIL" >> "$$hist"; \
-		echo "  trial N=$$n -> $$r"; \
+		printf '%s N=%s result=%s rc=%s scratch=%s %s\n' "$$(date '+%F %T')" "$$n" "$$r" "$$rc" "$$snap" "$$TRIAL_DETAIL" >> "$$hist"; \
+		echo "  trial N=$$n -> $$r (scratch: $$snap)"; \
 	}; \
 	trial 0; r0=$$TRIAL_RESULT; \
 	cnt=$$( $(X86_COMBINE_SPLITTER) --count "$(abspath $(X86_SCRATCH))/$$name/$$name.tir" "$(abspath $(X86_SCRATCH))/$$name/$$name.1s1b.tir" 2> "$$trials/count.err" ); \
@@ -1998,7 +2015,8 @@ $(X86_BISECT_SEARCH_GOALS): x86_64-linux-user-bisect-search-%: $(X86_DIR)/% $(TC
 	echo "$$result"; \
 	echo "$$result" >> "$$hist"; \
 	echo "history   : $$hist"; \
-	echo "trial logs: $$trials"
+	echo "trial logs: $$trials"; \
+	echo "snapshots : $$trials/scratch-$$session-*"
 endif
 
 SAN ?= asan
@@ -2029,7 +2047,7 @@ endif
 SAN_FLAGS         := $(SAN_FLAGS_$(SAN))
 
 SAN_OPT     ?= -O1
-SAN_CFLAGS  := $(subst -O0,$(SAN_OPT),$(CFLAGS)) $(SAN_FLAGS)
+SAN_CFLAGS  := $(filter-out -O%,$(CFLAGS)) $(SAN_OPT) $(SAN_FLAGS)
 SAN_LDFLAGS := $(SAN_FLAGS)
 
 ASAN_DETECT_LEAKS ?= $(if $(filter 1,$(SAN_LEAKS)),1,0)
