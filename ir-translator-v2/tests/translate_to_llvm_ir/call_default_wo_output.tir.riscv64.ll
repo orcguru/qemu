@@ -40,10 +40,11 @@ entry:
 ; ======== TCG [6] tail_call_qemuaot t7,env,t0,0x0,t8 VEC_ARGS: ========
   %T6.loaded_fn = load ptr, ptr %tmp7.stack, align 8, !tcg.op !13
   %T6.rbp.stack = load i64, ptr %rbp.stack, align 8, !tbaa !0, !tcg.op !13
-  %T6.env = ptrtoint ptr %env to i64, !tcg.op !13
+  %T6.env_val = ptrtoint ptr %env to i64, !tcg.op !13
+  %T6.env_pointer = add i64 %T6.env_val, 0, !tcg.op !13
   %T6.tmp0 = load i64, ptr %tmp0.stack, align 8, !tbaa !0, !tcg.op !13
   %T6.tmp8 = load i64, ptr %tmp8.stack, align 8, !tbaa !0, !tcg.op !13
-  tail call qemuaot void %T6.loaded_fn(i64 %rax, i64 %rcx, i64 %rdx, i64 %rbx, i64 %rsp, i64 %T6.rbp.stack, i64 %rsi, i64 %rdi, i64 %r8, i64 %r9, i64 %r10, i64 %r11, i64 %r12, i64 %r13, i64 %r14, i64 %r15, i64 %cc_src, i64 %cc_dst, i32 %cc_op, i64 %rip, <2 x i64> %xmm0, <2 x i64> %ymm0_h, <2 x i64> %xmm1, <2 x i64> %ymm1_h, <2 x i64> %xmm2, <2 x i64> %ymm2_h, <2 x i64> %xmm3, <2 x i64> %ymm3_h, <2 x i64> %xmm4, <2 x i64> %ymm4_h, <2 x i64> %xmm5, <2 x i64> %ymm5_h, <2 x i64> %xmm6, <2 x i64> %ymm6_h, <2 x i64> %xmm7, <2 x i64> %ymm7_h, <2 x i64> %xmm8, <2 x i64> %ymm8_h, <2 x i64> %xmm9, <2 x i64> %ymm9_h, <2 x i64> %xmm10, <2 x i64> %ymm10_h, <2 x i64> %xmm11, <2 x i64> %ymm11_h, <2 x i64> %xmm12, <2 x i64> %ymm12_h, <2 x i64> %xmm13, <2 x i64> %ymm13_h, ptr %cpu, i64 %T6.env, i64 %T6.tmp0, i32 0, i64 %T6.tmp8), !tcg.op !13
+  tail call qemuaot void %T6.loaded_fn(i64 %rax, i64 %rcx, i64 %rdx, i64 %rbx, i64 %rsp, i64 %T6.rbp.stack, i64 %rsi, i64 %rdi, i64 %r8, i64 %r9, i64 %r10, i64 %r11, i64 %r12, i64 %r13, i64 %r14, i64 %r15, i64 %cc_src, i64 %cc_dst, i32 %cc_op, i64 %rip, <2 x i64> %xmm0, <2 x i64> %ymm0_h, <2 x i64> %xmm1, <2 x i64> %ymm1_h, <2 x i64> %xmm2, <2 x i64> %ymm2_h, <2 x i64> %xmm3, <2 x i64> %ymm3_h, <2 x i64> %xmm4, <2 x i64> %ymm4_h, <2 x i64> %xmm5, <2 x i64> %ymm5_h, <2 x i64> %xmm6, <2 x i64> %ymm6_h, <2 x i64> %xmm7, <2 x i64> %ymm7_h, <2 x i64> %xmm8, <2 x i64> %ymm8_h, <2 x i64> %xmm9, <2 x i64> %ymm9_h, <2 x i64> %xmm10, <2 x i64> %ymm10_h, <2 x i64> %xmm11, <2 x i64> %ymm11_h, <2 x i64> %xmm12, <2 x i64> %ymm12_h, <2 x i64> %xmm13, <2 x i64> %ymm13_h, ptr %cpu, i64 %T6.env_pointer, i64 %T6.tmp0, i32 0, i64 %T6.tmp8), !tcg.op !13
   ret void, !tcg.op !13
 }
 
