@@ -1646,6 +1646,28 @@ test-misc: $(TCG_MAPPER)
 #     make x86_64-linux-user-case-hello_world_static
 #     make x86_64-linux-user-list        # just print the generated goal names
 #
+# BISECT (mis-compilation troubleshooting) -----------------------------------
+# Two TCG IR policies for the same guest:
+#   $(X86_IR_QEMU)        default cflags (fewer/larger TBs)
+#   $(X86_IR_QEMU_1S1B)   one-shot TB with 1 insn (many/tiny TBs)
+# scripts/combine_split_tcg_ir.pl takes the first N functions of <default>.tir
+# from 0x0 and fills the remaining address range from <1s1b>.tir, producing the
+# SAME <name>.tir.splits/ layout that the rest of the pipeline consumes
+# (native_link_obj.pl / elf_add_maps are unchanged). "Remaining IR blocks" =
+# every 1s1b function whose start offset is >= the (N+1)-th default function's
+# offset; default's functions partition the range from 0x0, so no address is
+# covered twice. The two .tir inputs are cached in scratch/ (identical for every
+# N) and only re-collected with BISECT_REFRESH=1.
+#   make x86_64-linux-user-bisect-hello_world_static BISECT_N=8   # one trial
+#   make x86_64-linux-user-bisect-search-hello_world_static        # auto search
+# The search assumes N=0 (all 1s1b) PASSes and N=<default func count> FAILs,
+# then binary-searches the smallest FAIL N. Every trial's N, result, rc and
+# COMBINE_SUMMARY go to tests/x86_64-linux-user/out/bisect-<name>.history, with
+# full logs in out/bisect-<name>.trials/. BISECT_MAX= caps the upper bound,
+# BISECT_REFRESH=1 regenerates the two cached .tir inputs. History and trial
+# logs live under out/, so `make clean` removes them - copy them out first if
+# you need to keep a session.
+#
 # Case selection: every regular x86-64 ELF executable directly under
 # tests/x86_64-linux-user/ (excluding *.exp.*) is detected at parse time with
 # `file`. Each has TWO expectation files:
@@ -1677,6 +1699,8 @@ test-misc: $(TCG_MAPPER)
 # because the recipe cd's into scratch. All tools are overridable variables.
 # X86_MAPPER defaults to the built $(TCG_MAPPER), so test-san/coverage style
 # overrides still work if you ever invoke a case that way.
+# The shared shell body lives in $(X86_PREP) / $(X86_FINISH) below so the
+# normal case, the single bisect trial and the search driver cannot drift.
 # ----------------------------------------------------------------------------
 
 X86_DIR      := tests/x86_64-linux-user
@@ -1686,14 +1710,20 @@ X86_EXP_DIR  := $(abspath $(X86_DIR))
 MK_DIR       := $(patsubst %/,%,$(dir $(abspath $(TOP_MAKEFILE))))
 
 X86_IR_QEMU      ?= $(HOME)/Build/qemu-ir/qemu-x86_64
+X86_IR_QEMU_1S1B ?= $(HOME)/Build/qemu-ir-1s1b/qemu-x86_64
 X86_RUN_QEMU     ?= $(HELPER_QEMU)
 X86_PLUGIN       ?= $(HELPER_QEMU_PLUGIN)
 X86_STDBUF       ?= stdbuf -o 0 -e 0
 X86_MAPPER       ?= $(abspath $(TCG_MAPPER))
 X86_SPLITTER     ?= $(MK_DIR)/scripts/split_tcg_ir.pl
+X86_COMBINE_SPLITTER ?= $(MK_DIR)/scripts/combine_split_tcg_ir.pl
 X86_LINK_OBJ     ?= $(MK_DIR)/scripts/native_link_obj.pl
 X86_ELF_ADD_MAPS ?= $(MK_DIR)/tools/elf_add_maps
 X86_STDOUT_FILTER ?=
+
+BISECT_N       ?= 0
+BISECT_MAX     ?=
+BISECT_REFRESH ?= 0
 
 # Detect x86-64 ELF executables in $(X86_DIR) only (not out/, not *.exp).
 X86_ELF_FILES := $(shell for f in $(wildcard $(X86_DIR)/*); do \
@@ -1703,6 +1733,8 @@ X86_ELF_FILES := $(shell for f in $(wildcard $(X86_DIR)/*); do \
 done)
 X86_CASE_NAMES := $(notdir $(X86_ELF_FILES))
 X86_CASE_GOALS := $(addprefix x86_64-linux-user-case-,$(X86_CASE_NAMES))
+X86_BISECT_GOALS := $(addprefix x86_64-linux-user-bisect-,$(X86_CASE_NAMES))
+X86_BISECT_SEARCH_GOALS := $(addprefix x86_64-linux-user-bisect-search-,$(X86_CASE_NAMES))
 ifeq ($(shell command -v file 2>/dev/null),)
 $(warning tests/x86_64-linux-user: 'file' not found; no standalone ELF cases detected)
 endif
@@ -1710,10 +1742,13 @@ endif
 x86_64-linux-user-list:
 	@echo "tests/x86_64-linux-user: $(words $(X86_CASE_NAMES)) case(s)"
 	@for g in $(X86_CASE_GOALS); do echo "  make $$g"; done
+	@echo "bisect trials:"
+	@for g in $(X86_BISECT_GOALS); do echo "  make $$g BISECT_N=<n>"; done
+	@echo "bisect searches:"
+	@for g in $(X86_BISECT_SEARCH_GOALS); do echo "  make $$g"; done
 
-ifneq ($(strip $(X86_CASE_GOALS)),)
-$(X86_CASE_GOALS): x86_64-linux-user-case-%: $(X86_DIR)/% $(TCG_MAPPER)
-	@name="$*"; bin="$<"; exp_out="$(X86_EXP_DIR)/$$name.exp.out"; \
+define X86_PREP
+name="$*"; bin="$<"; exp_out="$(X86_EXP_DIR)/$$name.exp.out"; \
 	exp_counter="$(X86_EXP_DIR)/$$name.exp.counter"; \
 	scratch="$(X86_SCRATCH)/$$name"; \
 	echo "==> $$bin"; \
@@ -1734,27 +1769,48 @@ $(X86_CASE_GOALS): x86_64-linux-user-case-%: $(X86_DIR)/% $(TCG_MAPPER)
 	fi; \
 	plugin="$(X86_PLUGIN)"; \
 	if [ -n "$$plugin" ]; then plugin_args="-plugin $$plugin"; else plugin_args=""; fi; \
-	rm -rf "$$scratch"; mkdir -p "$$scratch" || exit 1; \
+	if [ "$$fresh" = 1 ]; then rm -rf "$$scratch"; fi; \
+	mkdir -p "$$scratch" || exit 1; \
 	if ! cp -f "$$bin" "$$scratch/" 2> "$$scratch/cp.err"; then \
 		echo "FAIL: $$bin (could not stage executable)"; exit 1; \
 	fi; \
-	cd "$$scratch" || exit 1; \
-	if ! $(X86_IR_QEMU) -d op,xmmoffset_info -D "$$name.tir" "$$name" > qemu-ir.out 2> qemu-ir.err; then \
-		echo "FAIL: $$bin (qemu-ir -d op,xmmoffset_info - see $$scratch/qemu-ir.err)"; \
-		tail -n 20 qemu-ir.err; exit 1; \
+	cd "$$scratch" || exit 1;
+endef
+
+define X86_PREP_BISECT
+name="$*"; bin="$<"; exp_out="$(X86_EXP_DIR)/$$name.exp.out"; \
+	exp_counter="$(X86_EXP_DIR)/$$name.exp.counter"; \
+	scratch="$(X86_SCRATCH)/$$name"; \
+	echo "==> $$bin"; \
+	if [ ! -f "$$exp_out" ]; then echo "FAIL: $$bin (no $$exp_out)"; exit 1; fi; \
+	if [ ! -f "$$exp_counter" ]; then echo "FAIL: $$bin (no $$exp_counter)"; exit 1; fi; \
+	missing=""; \
+	for p in "$(X86_IR_QEMU)" "$(X86_RUN_QEMU)" "$(X86_LINK_OBJ)" "$(X86_ELF_ADD_MAPS)" "$(X86_MAPPER)"; do \
+		[ -e "$$p" ] || missing="$$missing $$p"; \
+	done; \
+	if [ -n "$(X86_PLUGIN)" ] && [ ! -e "$(X86_PLUGIN)" ]; then missing="$$missing $(X86_PLUGIN)"; fi; \
+	command -v parallel >/dev/null 2>&1 || missing="$$missing parallel(not-on-PATH)"; \
+	if [ ! -e "$(X86_IR_QEMU_1S1B)" ]; then missing="$$missing $(X86_IR_QEMU_1S1B)"; fi; \
+	if [ ! -e "$(X86_COMBINE_SPLITTER)" ]; then missing="$$missing $(X86_COMBINE_SPLITTER)"; fi; \
+	if [ -n "$$missing" ]; then \
+		echo "FAIL: $$bin - missing prerequisite(s):$$missing"; exit 1; \
 	fi; \
-	if [ ! -f "$$name.tir" ]; then \
-		echo "FAIL: $$bin (qemu-ir did not produce $$name.tir)"; tail -n 20 qemu-ir.err; exit 1; \
+	qemu_prefix="$(X86_STDBUF)"; \
+	if [ -n "$$qemu_prefix" ] && ! command -v stdbuf >/dev/null 2>&1; then \
+		echo "       note: stdbuf not found; running qemu with default buffering"; qemu_prefix=""; \
 	fi; \
-	if ! $(X86_SPLITTER) "$$name.tir" 0 ALL_EXTERNAL > split.out 2> split.err; then \
-		echo "FAIL: $$bin (split_tcg_ir.pl - see $$scratch/split.err)"; \
-		tail -n 20 split.err; exit 1; \
+	plugin="$(X86_PLUGIN)"; \
+	if [ -n "$$plugin" ]; then plugin_args="-plugin $$plugin"; else plugin_args=""; fi; \
+	if [ "$$fresh" = 1 ]; then rm -rf "$$scratch"; fi; \
+	mkdir -p "$$scratch" || exit 1; \
+	if ! cp -f "$$bin" "$$scratch/" 2> "$$scratch/cp.err"; then \
+		echo "FAIL: $$bin (could not stage executable)"; exit 1; \
 	fi; \
-	if [ ! -d "$$name.tir.splits" ]; then \
-		echo "FAIL: $$bin (split_tcg_ir.pl did not produce $$name.tir.splits/)"; \
-		tail -n 20 split.err; exit 1; \
-	fi; \
-	cd "$$name.tir.splits" || exit 1; \
+	cd "$$scratch" || exit 1;
+endef
+
+define X86_FINISH
+cd "$$name.tir.splits" || exit 1; \
 	if [ -z "$$(ls *.ir 2>/dev/null)" ]; then \
 		echo "FAIL: $$bin (no *.ir files in $$name.tir.splits/)"; exit 1; \
 	fi; \
@@ -1825,6 +1881,124 @@ $(X86_CASE_GOALS): x86_64-linux-user-case-%: $(X86_DIR)/% $(TCG_MAPPER)
 		echo "       stderr tail:"; tail -n 20 stderr; \
 		exit 1; \
 	fi
+endef
+
+ifneq ($(strip $(X86_CASE_GOALS)),)
+$(X86_CASE_GOALS): x86_64-linux-user-case-%: $(X86_DIR)/% $(TCG_MAPPER)
+	@fresh=1; \
+	$(X86_PREP) \
+	if ! $(X86_IR_QEMU) -d op,xmmoffset_info -D "$$name.tir" "$$name" > qemu-ir.out 2> qemu-ir.err; then \
+		echo "FAIL: $$bin (qemu-ir -d op,xmmoffset_info - see $$scratch/qemu-ir.err)"; \
+		tail -n 20 qemu-ir.err; exit 1; \
+	fi; \
+	if [ ! -f "$$name.tir" ]; then \
+		echo "FAIL: $$bin (qemu-ir did not produce $$name.tir)"; tail -n 20 qemu-ir.err; exit 1; \
+	fi; \
+	if ! $(X86_SPLITTER) "$$name.tir" 0 ALL_EXTERNAL > split.out 2> split.err; then \
+		echo "FAIL: $$bin (split_tcg_ir.pl - see $$scratch/split.err)"; \
+		tail -n 20 split.err; exit 1; \
+	fi; \
+	if [ ! -d "$$name.tir.splits" ]; then \
+		echo "FAIL: $$bin (split_tcg_ir.pl did not produce $$name.tir.splits/)"; \
+		tail -n 20 split.err; exit 1; \
+	fi; \
+	$(X86_FINISH)
+
+$(X86_BISECT_GOALS): x86_64-linux-user-bisect-%: $(X86_DIR)/% $(TCG_MAPPER)
+	@fresh=0; \
+	$(X86_PREP_BISECT) \
+	case "$(BISECT_N)" in ''|*[!0-9]*) \
+		echo "FAIL: $$bin (BISECT_N='$(BISECT_N)' must be a non-negative integer)"; exit 1; \
+	esac; \
+	if [ ! -f "$$name.tir" ] || [ ! -f "$$name.1s1b.tir" ] || [ "$(BISECT_REFRESH)" = 1 ]; then \
+		if ! $(X86_IR_QEMU) -d op,xmmoffset_info -D "$$name.tir" "$$name" > qemu-ir.out 2> qemu-ir.err; then \
+			echo "FAIL: $$bin (qemu-ir default - see $$scratch/qemu-ir.err)"; \
+			tail -n 20 qemu-ir.err; exit 1; \
+		fi; \
+		if [ ! -f "$$name.tir" ]; then \
+			echo "FAIL: $$bin (qemu-ir did not produce $$name.tir)"; tail -n 20 qemu-ir.err; exit 1; \
+		fi; \
+		if ! $(X86_IR_QEMU_1S1B) -d op,xmmoffset_info -D "$$name.1s1b.tir" "$$name" > qemu-ir-1s1b.out 2> qemu-ir-1s1b.err; then \
+			echo "FAIL: $$bin (qemu-ir 1s1b - see $$scratch/qemu-ir-1s1b.err)"; \
+			tail -n 20 qemu-ir-1s1b.err; exit 1; \
+		fi; \
+		if [ ! -f "$$name.1s1b.tir" ]; then \
+			echo "FAIL: $$bin (qemu-ir did not produce $$name.1s1b.tir)"; tail -n 20 qemu-ir-1s1b.err; exit 1; \
+		fi; \
+	else \
+		echo "    bisect: reusing cached $$name.tir / $$name.1s1b.tir (BISECT_REFRESH=1 to regenerate)"; \
+	fi; \
+	echo "    bisect: BISECT_N=$(BISECT_N)"; \
+	if ! $(X86_COMBINE_SPLITTER) "$$name.tir" "$$name.1s1b.tir" "$(BISECT_N)" "./$$name.tir.splits" 0 > combine.out 2> combine.err; then \
+		echo "FAIL: $$bin (combine_split_tcg_ir.pl - see $$scratch/combine.err)"; \
+		tail -n 20 combine.err; exit 1; \
+	fi; \
+	grep -E '^COMBINE_SUMMARY' combine.out || true; \
+	if [ ! -d "$$name.tir.splits" ]; then \
+		echo "FAIL: $$bin (combine_split_tcg_ir.pl did not produce $$name.tir.splits/)"; \
+		tail -n 20 combine.err; exit 1; \
+	fi; \
+	$(X86_FINISH)
+
+# Automatic binary search over BISECT_N.  Each trial is a recursive make call to
+# the single-trial target above, so all the usual overrides carry through.
+$(X86_BISECT_SEARCH_GOALS): x86_64-linux-user-bisect-search-%: $(X86_DIR)/% $(TCG_MAPPER)
+	@if [ -n "$(findstring n,$(filter-out --%,$(firstword $(MAKEFLAGS))))" ]; then \
+		echo "tests/x86_64-linux-user bisect: dry run (-n); skipping search"; \
+		exit 0; \
+	fi; \
+	name="$*"; scratch="$(X86_SCRATCH)/$$name"; \
+	hist="$(X86_OUT)/bisect-$$name.history"; \
+	trials="$(X86_OUT)/bisect-$$name.trials"; \
+	mkdir -p "$(X86_OUT)" "$$trials" || exit 1; \
+	echo "=== bisect session $$(date '+%F %T') name=$$name ===" >> "$$hist"; \
+	echo "==================================================================="; \
+	echo "x86_64-linux-user bisect search: $$name"; \
+	echo "default ir qemu    : $(X86_IR_QEMU)"; \
+	echo "1s1b ir qemu       : $(X86_IR_QEMU_1S1B)"; \
+	echo "combine splitter   : $(X86_COMBINE_SPLITTER)"; \
+	echo "history            : $$hist"; \
+	echo "==================================================================="; \
+	trial() { \
+		n="$$1"; log="$$trials/trial-$$n.log"; \
+		$(MAKE) --no-print-directory -f $(TOP_MAKEFILE) x86_64-linux-user-bisect-$$name BISECT_N="$$n" > "$$log" 2>&1; \
+		rc=$$?; \
+		if grep -q '^PASS: ' "$$log"; then r=PASS; \
+		elif grep -q '^FAIL: ' "$$log"; then r=FAIL; \
+		else r=ERROR; fi; \
+		TRIAL_RESULT="$$r"; \
+		TRIAL_DETAIL=$$(grep -E '^COMBINE_SUMMARY|^FAIL:' "$$log" | tr '\n' ' ' | cut -c1-400); \
+		printf '%s N=%s result=%s rc=%s %s\n' "$$(date '+%F %T')" "$$n" "$$r" "$$rc" "$$TRIAL_DETAIL" >> "$$hist"; \
+		echo "  trial N=$$n -> $$r"; \
+	}; \
+	trial 0; r0=$$TRIAL_RESULT; \
+	cnt=$$( $(X86_COMBINE_SPLITTER) --count "$(abspath $(X86_SCRATCH))/$$name/$$name.tir" "$(abspath $(X86_SCRATCH))/$$name/$$name.1s1b.tir" 2> "$$trials/count.err" ); \
+	max=$$(printf '%s\n' "$$cnt" | sed -n 's/^DEFAULT_FUNCS=//p'); \
+	case "$$max" in ''|*[!0-9]*) \
+		echo "ERROR: could not count default functions ($$cnt); see $$trials/count.err"; tail -n 10 "$$trials/count.err"; exit 1; \
+	esac; \
+	if [ -n "$(BISECT_MAX)" ]; then max="$(BISECT_MAX)"; fi; \
+	if [ "$$max" -lt 1 ]; then echo "ERROR: no default functions to bisect"; exit 1; fi; \
+	trial "$$max"; rh=$$TRIAL_RESULT; \
+	if [ "$$r0" != PASS ] || [ "$$rh" != FAIL ]; then \
+		echo "ERROR: endpoints unexpected (N=0 -> $$r0, N=$$max -> $$rh); search needs PASS -> FAIL"; \
+		echo "BISECT RESULT: ABORTED endpoints N=0=$$r0 N=$$max=$$rh" >> "$$hist"; exit 1; \
+	fi; \
+	lo=0; hi="$$max"; \
+	while [ $$((hi - lo)) -gt 1 ]; do \
+		mid=$$(( (lo + hi) / 2 )); \
+		trial "$$mid"; \
+		if [ "$$TRIAL_RESULT" = ERROR ]; then \
+			echo "ERROR: trial N=$$mid failed for an infrastructure reason; see $$trials/trial-$$mid.log"; \
+			echo "BISECT RESULT: ABORTED at N=$$mid" >> "$$hist"; exit 1; \
+		fi; \
+		if [ "$$TRIAL_RESULT" = FAIL ]; then hi=$$mid; else lo=$$mid; fi; \
+	done; \
+	result="BISECT RESULT: name=$$name transition at N=$$hi (N=$$lo PASS, N=$$hi FAIL); suspect default func #$$hi"; \
+	echo "$$result"; \
+	echo "$$result" >> "$$hist"; \
+	echo "history   : $$hist"; \
+	echo "trial logs: $$trials"
 endif
 
 SAN ?= asan
@@ -2033,6 +2207,7 @@ coverage-open: coverage-report
 	test-helper $(HELPER_CASE_GOALS) \
 	test-misc \
 	x86_64-linux-user-list $(X86_CASE_GOALS) \
+	$(X86_BISECT_GOALS) $(X86_BISECT_SEARCH_GOALS) \
 	coverage cov-build cov-run cov-reset coverage-report coverage-open \
 	clean clean-all clean-local clean-qemu-source clean-template \
 	qemu-cpu-sizes qemu-cpu-sizes-distance check-qemu-cpu-size-build \
