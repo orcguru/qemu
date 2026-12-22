@@ -76,6 +76,16 @@ TOP_MAKEFILE := $(firstword $(MAKEFILE_LIST))
 DEPFLAGS ?= -MMD -MP -MF $(@:.o=.d) -MT $@
 QEMU_CPU_SIZE_HDR := qemu_cpu_sizes.h
 
+# Wall-clock limit on the FINAL qemu-x86_64 -plugin ... run of each end-to-end
+# suite (helper / misc / x86_64-linux-user, incl. bisect trials). A guest/plugin
+# dead loop would otherwise hang `make test` or a whole bisect search.
+# GNU coreutils `timeout`: TERM at QEMU_TIMEOUT, KILL QEMU_TIMEOUT_KILL later.
+# Set QEMU_TIMEOUT= (empty) to disable; `timeout` missing on PATH also disables
+# with a note. Exit 124 is reported explicitly as FAIL instead of being treated
+# as an ordinary guest exit status.
+QEMU_TIMEOUT      ?= 10m
+QEMU_TIMEOUT_KILL ?= 10s
+
 COMMON_OBJS  := parser.tab.o lexer.yy.o mapper_util.o helper_lookup.o \
 	util.o expander.o operand_static_types.o i386_cpu.o
 MAPPER_OBJS  := $(COMMON_OBJS) mapper.o tcg_llvm_tag.o tcg2llvm.o
@@ -1225,12 +1235,25 @@ $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
 		echo "       note: stdbuf not found; running qemu with default buffering"; \
 		qemu_prefix=""; \
 	fi; \
+	tmo=""; \
+	if [ -n "$(QEMU_TIMEOUT)" ]; then \
+		if command -v timeout >/dev/null 2>&1; then \
+			tmo="timeout -k $(QEMU_TIMEOUT_KILL) $(QEMU_TIMEOUT)"; \
+		else \
+			echo "       note: timeout not found; running qemu without a time limit"; \
+		fi; \
+	fi; \
 	qrc=0; \
 	( \
 		if [ "$$no_core" = 1 ]; then ulimit -c 0; fi; \
-		exec $$qemu_prefix $(HELPER_QEMU) -d aot -D "$$log" $$qemu_plugin_args "$$scratch/example" \
+		exec $$tmo $$qemu_prefix $(HELPER_QEMU) -d aot -D "$$log" $$qemu_plugin_args "$$scratch/example" \
 	) > "$(HELPER_OUT)/$$name.qemu.out" 2> "$(HELPER_OUT)/$$name.qemu.err" || qrc=$$?; \
 	echo "$$qrc" > "$(HELPER_OUT)/$$name.qemu.exitcode"; \
+	if [ "$$qrc" -eq 124 ]; then \
+		echo "FAIL: $$tir (qemu-x86_64 timed out after $(QEMU_TIMEOUT) - see $(HELPER_OUT)/$$name.qemu.err)"; \
+		tail -n 20 "$(HELPER_OUT)/$$name.qemu.err"; \
+		exit 0; \
+	fi; \
 	if [ "$$qrc" -ne 0 ] && [ "$(HELPER_QEMU_STRICT)" = 1 ]; then \
 		echo "FAIL: $$tir (qemu-x86_64 exited $$qrc - see $(HELPER_OUT)/$$name.qemu.err)"; \
 		tail -n 20 "$(HELPER_OUT)/$$name.qemu.err"; \
@@ -1390,6 +1413,7 @@ test-helper: $(TCG_MAPPER)
 	echo "qemu                  : $(HELPER_QEMU)"; \
 	echo "qemu plugin           : $(if $(strip $(HELPER_QEMU_PLUGIN)),$(HELPER_QEMU_PLUGIN),(none))"; \
 	echo "stdio wrapper         : $(if $(strip $(HELPER_QEMU_STDBUF)),$(HELPER_QEMU_STDBUF),(none))"; \
+	echo "qemu timeout          : $(if $(strip $(QEMU_TIMEOUT)),$(QEMU_TIMEOUT) (-k $(QEMU_TIMEOUT_KILL)),(none))"; \
 	echo "core dumps            : $(if $(filter 1,$(HELPER_DISABLE_CORE_FLAG)),disabled for $$stderr_cases expected-failure case(s),(system default))"; \
 	echo "mapper flags         : $(if $(strip $(HELPER_MAPPER_FLAGS)),$(strip $(HELPER_MAPPER_FLAGS)),(none))"; \
 	echo "stress exception     : $(if $(STRESS_EXCEPTION_FLAG),$(STRESS_EXCEPTION_FLAG),off)"; \
@@ -1502,6 +1526,7 @@ test-misc: $(TCG_MAPPER)
 	echo "qemu                  : $(MISC_QEMU)"; \
 	echo "qemu plugin           : $(if $(strip $(MISC_QEMU_PLUGIN)),$(MISC_QEMU_PLUGIN),(none))"; \
 	echo "stdio wrapper         : $(if $(strip $(MISC_QEMU_STDBUF)),$(MISC_QEMU_STDBUF),(none))"; \
+	echo "qemu timeout          : $(if $(strip $(QEMU_TIMEOUT)),$(QEMU_TIMEOUT) (-k $(QEMU_TIMEOUT_KILL)),(none))"; \
 	echo "result source         : qemu stderr ($(MISC_OUT)/<name>.qemu.err)"; \
 	echo "exact blank lines     : $(if $(filter 1,$(MISC_DROP_BLANK_FLAG)),ignored in diff,significant)"; \
 	echo "==================================================================="; \
@@ -1512,6 +1537,14 @@ test-misc: $(TCG_MAPPER)
 	fi; \
 	qemu_plugin="$(MISC_QEMU_PLUGIN)"; \
 	if [ -n "$$qemu_plugin" ]; then qemu_plugin_args="-plugin $$qemu_plugin"; else qemu_plugin_args=""; fi; \
+	tmo=""; \
+	if [ -n "$(QEMU_TIMEOUT)" ]; then \
+		if command -v timeout >/dev/null 2>&1; then \
+			tmo="timeout -k $(QEMU_TIMEOUT_KILL) $(QEMU_TIMEOUT)"; \
+		else \
+			echo "       note: timeout not found; running qemu without a time limit"; \
+		fi; \
+	fi; \
 	pass=0; fail=0; skip=0; \
 	for tir in $(MISC_CASES); do \
 		name=$$(basename "$$tir" .tir); \
@@ -1575,8 +1608,12 @@ test-misc: $(TCG_MAPPER)
 			mapper_args="$(MISC_MAPPER_FLAGS)"; mapper_note=""; \
 			$(AOT_STAGE) \
 			qrc=0; \
-			$$qemu_prefix $(MISC_QEMU) -d aot -D "$$log" $$qemu_plugin_args "$$scratch/example" > "$$stdout" 2> "$$stderr" || qrc=$$?; \
+			$$tmo $$qemu_prefix $(MISC_QEMU) -d aot -D "$$log" $$qemu_plugin_args "$$scratch/example" > "$$stdout" 2> "$$stderr" || qrc=$$?; \
 			echo "$$qrc" > "$(MISC_OUT)/$$name.qemu.exitcode"; \
+			if [ "$$qrc" -eq 124 ]; then \
+				echo "FAIL: $$tir (qemu-x86_64 timed out after $(QEMU_TIMEOUT) - see $$stderr)"; \
+				tail -n 20 "$$stderr"; exit 1; \
+			fi; \
 			if [ "$$qrc" -ne 0 ] && [ "$(MISC_QEMU_STRICT)" = 1 ]; then \
 				echo "FAIL: $$tir (qemu-x86_64 exited $$qrc - see $$stderr)"; \
 				tail -n 20 "$$stderr"; exit 1; \
@@ -1694,6 +1731,7 @@ test-misc: $(TCG_MAPPER)
 #   cd ..
 #   $(MK_DIR)/scripts/native_link_obj.pl ./<name>.tir.splits <name>.aot.pre
 #   $(MK_DIR)/tools/elf_add_maps ./<name>.tir.splits/<name>.aot.pre -o <name>.aot
+#   timeout -k $(QEMU_TIMEOUT_KILL) $(QEMU_TIMEOUT) \   (default 10m)
 #   stdbuf -o 0 -e 0 <RUN_QEMU> -plugin <plugin .so> <name> > stdout 2>stderr
 #   diff -u <name>.exp.out stdout ; compare x86_inst in <name>.exp.counter / stderr
 #
@@ -1707,6 +1745,9 @@ test-misc: $(TCG_MAPPER)
 # overrides still work if you ever invoke a case that way.
 # The shared shell body lives in $(X86_PREP) / $(X86_FINISH) below so the
 # normal case, the single bisect trial and the search driver cannot drift.
+# QEMU_TIMEOUT (default 10m) bounds this final qemu -plugin run, so a dead
+# looping guest cannot hang a bisect search; exit 124 is a clear FAIL in the
+# trial log, and the search still takes its scratch snapshot.
 # ----------------------------------------------------------------------------
 
 X86_DIR      := tests/x86_64-linux-user
@@ -1775,6 +1816,14 @@ name="$*"; bin="$<"; exp_out="$(X86_EXP_DIR)/$$name.exp.out"; \
 	fi; \
 	plugin="$(X86_PLUGIN)"; \
 	if [ -n "$$plugin" ]; then plugin_args="-plugin $$plugin"; else plugin_args=""; fi; \
+	tmo=""; \
+	if [ -n "$(QEMU_TIMEOUT)" ]; then \
+		if command -v timeout >/dev/null 2>&1; then \
+			tmo="timeout -k $(QEMU_TIMEOUT_KILL) $(QEMU_TIMEOUT)"; \
+		else \
+			echo "       note: timeout not found; running qemu without a time limit"; \
+		fi; \
+	fi; \
 	if [ "$$fresh" = 1 ]; then rm -rf "$$scratch"; fi; \
 	mkdir -p "$$scratch" || exit 1; \
 	if ! cp -f "$$bin" "$$scratch/" 2> "$$scratch/cp.err"; then \
@@ -1807,6 +1856,14 @@ name="$*"; bin="$<"; exp_out="$(X86_EXP_DIR)/$$name.exp.out"; \
 	fi; \
 	plugin="$(X86_PLUGIN)"; \
 	if [ -n "$$plugin" ]; then plugin_args="-plugin $$plugin"; else plugin_args=""; fi; \
+	tmo=""; \
+	if [ -n "$(QEMU_TIMEOUT)" ]; then \
+		if command -v timeout >/dev/null 2>&1; then \
+			tmo="timeout -k $(QEMU_TIMEOUT_KILL) $(QEMU_TIMEOUT)"; \
+		else \
+			echo "       note: timeout not found; running qemu without a time limit"; \
+		fi; \
+	fi; \
 	if [ "$$fresh" = 1 ]; then rm -rf "$$scratch"; fi; \
 	mkdir -p "$$scratch" || exit 1; \
 	if ! cp -f "$$bin" "$$scratch/" 2> "$$scratch/cp.err"; then \
@@ -1847,8 +1904,12 @@ cd "$$name.tir.splits" || exit 1; \
 		tail -n 20 maps.err; exit 1; \
 	fi; \
 	qrc=0; \
-	$$qemu_prefix $(X86_RUN_QEMU) $$plugin_args "$$name" > stdout 2> stderr || qrc=$$?; \
+	$$tmo $$qemu_prefix $(X86_RUN_QEMU) $$plugin_args "$$name" > stdout 2> stderr || qrc=$$?; \
 	echo "$$qrc" > qemu.exitcode; \
+	if [ "$$qrc" -eq 124 ]; then \
+		echo "FAIL: $$bin (qemu-x86_64 timed out after $(QEMU_TIMEOUT) - see $$scratch/stderr)"; \
+		tail -n 20 stderr; exit 1; \
+	fi; \
 	if [ "$$qrc" -ne 0 ]; then \
 		echo "       note: qemu-x86_64 exited $$qrc (guest status); judging by $$name.exp.out / $$name.exp.counter"; \
 	fi; \
