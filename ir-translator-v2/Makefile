@@ -83,7 +83,7 @@ QEMU_CPU_SIZE_HDR := qemu_cpu_sizes.h
 # Set QEMU_TIMEOUT= (empty) to disable; `timeout` missing on PATH also disables
 # with a note. Exit 124 is reported explicitly as FAIL instead of being treated
 # as an ordinary guest exit status.
-QEMU_TIMEOUT      ?= 10m
+QEMU_TIMEOUT      ?= 1m
 QEMU_TIMEOUT_KILL ?= 10s
 
 COMMON_OBJS  := parser.tab.o lexer.yy.o mapper_util.o helper_lookup.o \
@@ -1731,7 +1731,7 @@ test-misc: $(TCG_MAPPER)
 #   cd ..
 #   $(MK_DIR)/scripts/native_link_obj.pl ./<name>.tir.splits <name>.aot.pre
 #   $(MK_DIR)/tools/elf_add_maps ./<name>.tir.splits/<name>.aot.pre -o <name>.aot
-#   timeout -k $(QEMU_TIMEOUT_KILL) $(QEMU_TIMEOUT) \   (default 10m)
+#   timeout -k $(QEMU_TIMEOUT_KILL) $(QEMU_TIMEOUT) \   (default 1m)
 #   stdbuf -o 0 -e 0 <RUN_QEMU> -plugin <plugin .so> <name> > stdout 2>stderr
 #   diff -u <name>.exp.out stdout ; compare x86_inst in <name>.exp.counter / stderr
 #
@@ -1745,7 +1745,7 @@ test-misc: $(TCG_MAPPER)
 # overrides still work if you ever invoke a case that way.
 # The shared shell body lives in $(X86_PREP) / $(X86_FINISH) below so the
 # normal case, the single bisect trial and the search driver cannot drift.
-# QEMU_TIMEOUT (default 10m) bounds this final qemu -plugin run, so a dead
+# QEMU_TIMEOUT (default 1m) bounds this final qemu -plugin run, so a dead
 # looping guest cannot hang a bisect search; exit 124 is a clear FAIL in the
 # trial log, and the search still takes its scratch snapshot.
 # ----------------------------------------------------------------------------
