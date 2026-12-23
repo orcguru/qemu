@@ -2107,9 +2107,9 @@ divs2.done406:                                    ; preds = %bb_false405
   store i64 %T258.q, ptr %tmp2.stack, align 16, !tbaa !0, !tcg.op !263
   store i64 %T258.r, ptr %tmp0.stack, align 8, !tbaa !0, !tcg.op !263
 ; ======== TCG [259] discard rax ========
-  store i64 poison, ptr %rax.stack, align 8, !tbaa !0, !tcg.op !264
+  store i64 0, ptr %rax.stack, align 8, !tbaa !0, !tcg.op !264
 ; ======== TCG [260] discard t2 ========
-  store <2 x i64> poison, ptr %tmp2.stack, align 16, !tbaa !0, !tcg.op !265
+  store <2 x i64> zeroinitializer, ptr %tmp2.stack, align 16, !tbaa !0, !tcg.op !265
 ; ======== TCG [261] func_addr t24,0x55aa,0x0 ========
   store ptr @Fx55aa, ptr %tmp24.stack, align 8, !tbaa !0, !tcg.op !266
 ; ======== TCG [262] tail_call_qemuaot t24 VEC_ARGS: ========
