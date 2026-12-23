@@ -35,8 +35,12 @@ struct TBContext {
     /* statistics */
     unsigned tb_flush_count;
     unsigned tb_phys_invalidate_count;
+};
+
+extern TBContext tb_ctx;
 
 #ifdef AOT
+typedef struct AOTMap {
     /*
      * hashtable for indirect branch lookup
      * - readers: AOT threads
@@ -46,9 +50,10 @@ struct TBContext {
     gatomicrefcount readers;   /* 1 = permanent root ref; >1 = AOT readers in CS */
     GMutex          wlock;     /* serializes publish + retire + steal */
     GPtrArray      *retired;   /* unpublished snapshots awaiting grace period */
-#endif
-};
+} AOTMap;
 
-extern TBContext tb_ctx;
+extern AOTMap aot_map;
+
+#endif
 
 #endif

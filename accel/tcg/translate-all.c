@@ -40,6 +40,10 @@
 
 TBContext tb_ctx;
 
+#ifdef AOT
+AOTMap aot_map;
+#endif
+
 /*
  * Encode VAL as a signed leb128 sequence at P.
  * Return P incremented past the encoded value.

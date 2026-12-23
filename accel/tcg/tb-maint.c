@@ -66,10 +66,10 @@ void tb_htable_init(void)
 
     qht_init(&tb_ctx.htable, tb_cmp, CODE_GEN_HTABLE_SIZE, mode);
 #ifdef AOT
-    g_mutex_init(&tb_ctx.wlock);
-    tb_ctx.retired = g_ptr_array_new();
-    g_atomic_ref_count_init(&tb_ctx.readers);
-    g_atomic_pointer_set(&tb_ctx.cur, g_hash_table_new(NULL, NULL));
+    g_mutex_init(&aot_map.wlock);
+    aot_map.retired = g_ptr_array_new();
+    g_atomic_ref_count_init(&aot_map.readers);
+    g_atomic_pointer_set(&aot_map.cur, g_hash_table_new(NULL, NULL));
 #endif
 }
 
@@ -978,10 +978,10 @@ uint64_t tb_aot_lookup_host_addr(uint64_t target_addr)
     GHashTable *cur;
     uint64_t ret = 0;
 
-    g_mutex_lock(&tb_ctx.wlock);
-    cur = g_atomic_pointer_get(&tb_ctx.cur);
+    g_mutex_lock(&aot_map.wlock);
+    cur = g_atomic_pointer_get(&aot_map.cur);
     ret = (uint64_t)g_hash_table_lookup(cur, (gconstpointer)target_addr);
-    g_mutex_unlock(&tb_ctx.wlock);
+    g_mutex_unlock(&aot_map.wlock);
 
     return ret;
 }
@@ -990,18 +990,18 @@ void ht_drain_retired(void) {
     GPtrArray *empty   = g_ptr_array_new();  /* allocate BEFORE taking the lock */
     GPtrArray *victims = NULL;
 
-    g_mutex_lock(&tb_ctx.wlock);
+    g_mutex_lock(&aot_map.wlock);
 
     /* The ONLY place the grace period is decided. Re-evaluate HERE, under the
        lock, at the exact moment we detach -- never reuse a cached result. */
-    if (tb_ctx.retired->len > 0 &&
-        g_atomic_ref_count_compare(&tb_ctx.readers, 1)) {
-        victims = tb_ctx.retired;
-        tb_ctx.retired = empty;                /* steal: list is now empty */
+    if (aot_map.retired->len > 0 &&
+        g_atomic_ref_count_compare(&aot_map.readers, 1)) {
+        victims = aot_map.retired;
+        aot_map.retired = empty;                /* steal: list is now empty */
         empty = NULL;                        /* ownership transferred */
     }
 
-    g_mutex_unlock(&tb_ctx.wlock);
+    g_mutex_unlock(&aot_map.wlock);
 
     if (empty)
         g_ptr_array_free(empty, TRUE);
@@ -1042,12 +1042,12 @@ void tb_aot_insert(uint64_t start, uint64_t offset, uint64_t host_addr)
     GHashTable *old, *n;
 
     /* publish + retire are ONE atomic step w.r.t. other writers */
-    g_mutex_lock(&tb_ctx.wlock);
-    old = g_atomic_pointer_get(&tb_ctx.cur);
+    g_mutex_lock(&aot_map.wlock);
+    old = g_atomic_pointer_get(&aot_map.cur);
     n = ht_clone_and_insert(old, (gpointer)target_addr, (gpointer)host_addr);  /* fully built, still PRIVATE */
-    g_atomic_pointer_set(&tb_ctx.cur, n);        /* cur no longer == old */
-    g_ptr_array_add(tb_ctx.retired, old);        /* retire under the SAME lock */
-    g_mutex_unlock(&tb_ctx.wlock);
+    g_atomic_pointer_set(&aot_map.cur, n);        /* cur no longer == old */
+    g_ptr_array_add(aot_map.retired, old);        /* retire under the SAME lock */
+    g_mutex_unlock(&aot_map.wlock);
 
     ht_drain_retired();                        /* non-blocking try */
 }

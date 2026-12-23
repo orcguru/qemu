@@ -70,11 +70,11 @@
  *       4. symbol defined inside the image (bias + st_value, or
  *          bias + section-base + st_value for ET_REL)
  *       5. process globals guest_base / cpuinfo / helper_retaddr /
- *          stress_exception / AES_sbox / AES_Td0 / AES_isbox / AES_Te0
- *          (weak externs, optionally dlsym(RTLD_DEFAULT, name))
+ *          stress_exception / AES_sbox / AES_Td0 / AES_isbox / AES_Te0 /
+ *          aot_map (weak externs, optionally dlsym(RTLD_DEFAULT, name))
  *       6. weak undefined -> 0; otherwise the load fails
  *
- *   * Process globals (no API change). The eight QEMU host globals
+ *   * Process globals (no API change). The nine QEMU host globals
  *       uintptr_t          guest_base;
  *       unsigned           cpuinfo;
  *       __thread uintptr_t helper_retaddr;
@@ -83,6 +83,7 @@
  *       const uint32_t     AES_Td0[256];
  *       const uint8_t      AES_isbox[256];
  *       const uint32_t     AES_Te0[256];
+ *       AOTMap             aot_map;
  *     are assumed to exist in the current process. When the loader is linked
  *     into the same binary, weak extern declarations bind to them directly.
  *     When they are only visible in the dynamic symbol table (dlopen'ed
@@ -96,10 +97,17 @@
  *       { "AES_sbox",         (uint64_t)&AES_sbox         },
  *       { "AES_Td0",          (uint64_t)&AES_Td0          },
  *       { "AES_isbox",        (uint64_t)&AES_isbox        },
- *       { "AES_Te0",          (uint64_t)&AES_Te0          }
+ *       { "AES_Te0",          (uint64_t)&AES_Te0          },
+ *       { "aot_map",          (uint64_t)&aot_map          }
  *     Define AOT_NO_PROCESS_GLOBALS=1 to disable the built-in weak/dlsym
  *     lookup and rely only on HelperFuncs for these names.
  *     __tls_get_addr (used by general-dynamic TLS code) is resolved too.
+ *
+ *   * aot_map is a GLib-typed struct (gpointer / gatomicrefcount / GMutex /
+ *     GPtrArray*). The loader never reads its fields, so it declares only an
+ *     opaque `struct AOTMap` and takes its address; no GLib headers or linkage
+ *     are required. A project header that defines `typedef struct AOTMap {...}
+ *     AOTMap;` before this file is compatible.
  *
  *   * helper_retaddr is a TLS variable. TLS relocations are resolved to
  *     thread-independent values: TP-relative offset (TLS_TPREL / TLSDESC /
@@ -119,7 +127,11 @@
  *     A COPY with st_size == 0 uses sizeof(uintptr_t) / sizeof(unsigned) /
  *     sizeof(int) / 256 / 256*sizeof(uint32_t) / 256 / 256*sizeof(uint32_t)
  *     for guest_base, cpuinfo, stress_exception, AES_sbox, AES_Td0, AES_isbox,
- *     AES_Te0.
+ *     AES_Te0. sizeof(AOTMap) depends on the host GLib/GMutex layout, so for
+ *     aot_map with st_size == 0 no bytes are copied unless you compile with
+ *     -DAOT_AOTMAP_COPY_SIZE=<sizeof(AOTMap)>; the copy address still binds,
+ *     and later references resolve to it. Prefer a symbol table that records
+ *     the real st_size.
  *
  *   * AArch64: ABS64/32/16, PREL64/32/16, GLOB_DAT, JUMP_SLOT, RELATIVE,
  *     IRELATIVE, COPY, ADR_PREL_LO21, ADR_PREL_PG_HI21(_NC), ADD_ABS_LO12_NC,
@@ -257,6 +269,8 @@ extern const uint8_t AES_sbox[256];
 extern const uint32_t AES_Td0[256];
 extern const uint8_t AES_isbox[256];
 extern const uint32_t AES_Te0[256];
+/* Opaque on purpose: AOTMap is a host/GLib struct; only its address is used. */
+extern struct AOTMap aot_map;
 extern void *__tls_get_addr(void *);
 #if defined(__GNUC__) || defined(__clang__)
 #pragma weak guest_base
@@ -267,6 +281,7 @@ extern void *__tls_get_addr(void *);
 #pragma weak AES_Td0
 #pragma weak AES_isbox
 #pragma weak AES_Te0
+#pragma weak aot_map
 #pragma weak __tls_get_addr
 #endif
 #endif
@@ -826,6 +841,10 @@ static uint64_t process_global_addr(Aot *a, const char *nm)
         uintptr_t p = (uintptr_t)(const void *)AES_Te0;
         if (p) return (uint64_t)p;
     }
+    if (!strcmp(nm, "aot_map")) {
+        uintptr_t p = (uintptr_t)&aot_map;
+        if (p) return (uint64_t)p;
+    }
     if (!strcmp(nm, "__tls_get_addr")) {
         uintptr_t p = (uintptr_t)&__tls_get_addr;
         if (p) return (uint64_t)p;
@@ -840,6 +859,7 @@ static uint64_t process_global_addr(Aot *a, const char *nm)
                        !strcmp(nm, "AES_Td0") ||
                        !strcmp(nm, "AES_isbox") ||
                        !strcmp(nm, "AES_Te0") ||
+                       !strcmp(nm, "aot_map") ||
                        !strcmp(nm, "__tls_get_addr"));
 #ifdef AOT_DLSYM_ANY_SYMBOL
         allowed = 1;
@@ -900,6 +920,16 @@ static int register_copy(Aot *a, const SymTab *st, uint32_t symidx,
     return 0;
 }
 
+/*
+ * sizeof(AOTMap) varies with the host GLib/GMutex layout, and this file stays
+ * libc-only. Set -DAOT_AOTMAP_COPY_SIZE=<sizeof(AOTMap)> to snapshot a
+ * st_size-less COPY of aot_map; otherwise only the copy address is bound and
+ * no bytes are read from the process global (the safe default).
+ */
+#ifndef AOT_AOTMAP_COPY_SIZE
+#define AOT_AOTMAP_COPY_SIZE 0
+#endif
+
 /* Byte count for a COPY relocation: prefer st_size, then known types. */
 static size_t copy_reloc_size(Aot *a, const SymTab *st, uint32_t symidx)
 {
@@ -914,6 +944,7 @@ static size_t copy_reloc_size(Aot *a, const SymTab *st, uint32_t symidx)
         else if (!strcmp(nm, "AES_sbox") || !strcmp(nm, "AES_isbox")) sz = 256;
         else if (!strcmp(nm, "AES_Td0") || !strcmp(nm, "AES_Te0"))
             sz = 256 * sizeof(uint32_t);
+        else if (!strcmp(nm, "aot_map")) sz = AOT_AOTMAP_COPY_SIZE;
     }
     if (sz > (uint64_t)SIZE_MAX || sz > (1ULL << 20)) {
         alog(a, "error: COPY relocation for '%s' has implausible size %" PRIu64,
