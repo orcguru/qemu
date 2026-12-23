@@ -1,4 +1,19 @@
 #include <stdint.h>
+#include <glib.h>
+
+typedef struct AOTMap {
+    /*
+     * hashtable for indirect branch lookup
+     * - readers: AOT threads
+     * - writers: helper_jit and cpu_exec_loop
+     */
+    gpointer        cur;       /* published GHashTable*; written only under wlock */
+    gatomicrefcount readers;   /* 1 = permanent root ref; >1 = AOT readers in CS */
+    GMutex          wlock;     /* serializes publish + retire + steal */
+    GPtrArray      *retired;   /* unpublished snapshots awaiting grace period */
+} AOTMap;
+
+AOTMap aot_map;
 const uint32_t AES_Te0[256];
 const uint8_t AES_isbox[256];
 const uint32_t AES_Td0[256];

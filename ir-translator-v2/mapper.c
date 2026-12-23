@@ -911,30 +911,6 @@ LLVMValueRef get_or_add_helper_with_qemuaot_cc(HelperType h, const UnifiedInstr 
     }
     LLVMValueRef F = LLVMGetNamedFunction(g_module, &dump_helper_buf[0]);
     if (!F) {
-        if (h == helper_jmp_ind) {
-            // helper_jmp_ind is defined in QEMU-runtime
-            F = LLVMGetNamedFunction(g_module, "helper_jmp_ind");
-            if (!F) {
-                LLVMTypeRef arg_types[XREG_MAX + 2 * XMM_COUNT + 1/*CPU*/ + MAX_ADDED_ARGS] = {NULL};
-                int arg_cnt = 0;
-                for (int i = 0; i < XREG_MAX; ++i) {
-                    arg_types[arg_cnt++] = get_llvm_type(qemuaot_default_param_type[i]);
-                }
-                for (int i = XREG_MAX; i < (XREG_MAX + 2 * XMM_COUNT); ++i) {
-                    arg_types[arg_cnt++] = clang_use_scalable_vector_for_arch() ?
-                      get_llvm_scalable_vector_type(qemuaot_default_param_type[i]) :
-                      get_llvm_fixed_vector_type(qemuaot_default_param_type[i]);
-                }
-                arg_types[arg_cnt++] = LLVMPointerTypeInContext(LLVMGetModuleContext(g_module), 0);
-                arg_cnt = setup_helper_template_arg_type(arg_types, arg_cnt, h);
-                LLVMTypeRef f_type = LLVMFunctionType(LLVMVoidType(), arg_types, arg_cnt, 0);
-                F = LLVMAddFunction(g_module, helper_str[h], f_type);
-                LLVMAddAttributeAtIndex(F, -1, g_attr_target_features);
-                LLVMAddAttributeAtIndex(F, -1, g_attr_nounwind);
-                LLVMSetFunctionCallConv(F, QEMUAOT_CC);
-            }
-            return F;
-        }
         SBuf bm;
         char dump_macro_buf[128] = {0};
         sbuf_init(&bm, &dump_macro_buf[0], sizeof(dump_macro_buf));
@@ -948,8 +924,8 @@ LLVMValueRef get_or_add_helper_with_qemuaot_cc(HelperType h, const UnifiedInstr 
         }
         // -fno-math-errno to use intrinsic for sqrtf/sqrt
         const char *clang_cmd_head = (g_target_arch == TARGET_ARCH_RISCV64)
-            ? "clang -ftls-model=initial-exec -fno-math-errno -Wno-incompatible-function-pointer-types -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -c --target=riscv64-unknown-linux-gnu -march=rv64imafdv -fPIC -O2 -emit-llvm"
-            : "clang -ftls-model=initial-exec -fno-math-errno -mno-outline-atomics -Wno-incompatible-function-pointer-types -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -c --target=aarch64-unknown-linux-gnu -mcpu=apple-m2 -fPIC -O2 -emit-llvm";
+            ? "clang $(pkg-config --cflags --libs glib-2.0) -Wno-unused-command-line-argument -ftls-model=initial-exec -fno-math-errno -Wno-incompatible-function-pointer-types -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -c --target=riscv64-unknown-linux-gnu -march=rv64imafdv -fPIC -O2 -emit-llvm"
+            : "clang $(pkg-config --cflags --libs glib-2.0) -Wno-unused-command-line-argument -ftls-model=initial-exec -fno-math-errno -mno-outline-atomics -Wno-incompatible-function-pointer-types -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -c --target=aarch64-unknown-linux-gnu -mcpu=apple-m2 -fPIC -O2 -emit-llvm";
         int cmd_sz = strlen(clang_cmd_head) + strlen(stress_exception_clang_flags()) + strlen(counter_clang_flags()) + strlen(XMM_PARAM_DECLARE_COMMON) + strlen(XMM_PARAM_LIST) + 8 * 12 /* -DVEC/XY */ + strlen(g_output_path) + strlen(g_template_path) + strlen(dump_helper_buf) * 2 + strlen(dump_macro_buf) + 256 /*misc*/;
         char *clang_cmd = (char *)malloc(cmd_sz);
         /* Both extra-flag accessors expand to "" by default (options disabled). */
