@@ -1040,9 +1040,9 @@ void translate_brcond(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca *stack
 void translate_discard(LLVMBuilderRef builder, StackAlloca *stack, const UnifiedInstr *u, const char *prefix) {
     if (u->operands[0].kind == OP_SLOT) {
         if (u->operands[0].slot.type == SUB_SLOT_XREG) {
-            build_store_with_alignment(builder, LLVMGetPoison(stack->xreg.llvm_ty[u->operands[0].slot.idx]), stack->xreg.alloca[u->operands[0].slot.idx], stack->xreg.align[u->operands[0].slot.idx], SPILL_TAG);
+            build_store_with_alignment(builder, LLVMConstInt(stack->xreg.llvm_ty[u->operands[0].slot.idx], 0, 0), stack->xreg.alloca[u->operands[0].slot.idx], stack->xreg.align[u->operands[0].slot.idx], SPILL_TAG);
         } else if (u->operands[0].slot.type == SUB_SLOT_TMP) {
-            build_store_with_alignment(builder, LLVMGetPoison(stack->tmp.llvm_ty[u->operands[0].slot.idx]), stack->tmp.alloca[u->operands[0].slot.idx], stack->tmp.align[u->operands[0].slot.idx], SPILL_TAG);
+            build_store_with_alignment(builder, stack->tmp.tcg_ty[u->operands[0].slot.idx] > LLVMInt64 ? get_const_vector(0, stack->tmp.tcg_ty[u->operands[0].slot.idx], prefix) : LLVMConstInt(stack->tmp.llvm_ty[u->operands[0].slot.idx], 0, 0), stack->tmp.alloca[u->operands[0].slot.idx], stack->tmp.align[u->operands[0].slot.idx], SPILL_TAG);
         }
     }
 }
