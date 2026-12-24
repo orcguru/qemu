@@ -82,6 +82,12 @@ static void x86_cpu_synchronize_from_tb(CPUState *cs,
     }
 }
 
+#ifdef AOT
+#include "tcg/tcg-aot.h"
+extern pthread_mutex_t aot_range_info_mutex;
+extern aot_range_info_t *aot_info_list;
+#endif
+
 static void x86_restore_state_to_opc(CPUState *cs,
                                      const TranslationBlock *tb,
                                      const uint64_t *data)
@@ -92,6 +98,19 @@ static void x86_restore_state_to_opc(CPUState *cs,
     uint64_t new_pc;
 
     if (tb_cflags(tb) & CF_PCREL) {
+#ifdef AOT
+        pthread_mutex_lock(&aot_range_info_mutex);
+        aot_range_info_t *info_ptr = aot_info_list;
+        while (info_ptr) {
+            if (info_ptr->x_addr_range_begin <= env->eip && env->eip < info_ptr->x_addr_range_end) {
+                break;
+            }
+            info_ptr = info_ptr->next;
+        }
+        pthread_mutex_unlock(&aot_range_info_mutex);
+        assert(info_ptr);
+        new_pc = info_ptr->x_addr_range_begin + data[0];
+#else
         /*
          * data[0] in PC-relative TBs is also a linear address, i.e. an address with
          * the CS base added, because it is not guaranteed that EIP bits 12 and higher
@@ -100,6 +119,7 @@ static void x86_restore_state_to_opc(CPUState *cs,
          */
         uint64_t pc = env->eip + tb->cs_base;
         new_pc = (pc & TARGET_PAGE_MASK) | data[0];
+#endif
     } else {
         new_pc = data[0];
     }
