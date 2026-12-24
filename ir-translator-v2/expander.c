@@ -317,9 +317,12 @@ void expand_jmp_direct(TcgContext *ctx) {
 static int get_def_tmp_indices(const UnifiedInstr *u, int *out_idx, int out_cnt) {
     int ret_cnt = 0;
     if (u->opc == call &&
-        u->operands[TCG_CALL_OUT_FLAG_IDX].kind == OP_IMM && u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val &&
-        u->operands[TCG_CALL_PREFIX_COUNT].kind == OP_SLOT && u->operands[TCG_CALL_PREFIX_COUNT].slot.type == SUB_SLOT_TMP) {
-        out_idx[ret_cnt++] = u->operands[TCG_CALL_PREFIX_COUNT].slot.idx;
+        u->operands[TCG_CALL_OUT_FLAG_IDX].kind == OP_IMM && u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) {
+        for (int i = TCG_CALL_PREFIX_COUNT; i < (TCG_CALL_PREFIX_COUNT + u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val); ++i) {
+            if (u->operands[i].kind == OP_SLOT && u->operands[i].slot.type == SUB_SLOT_TMP) {
+                out_idx[ret_cnt++] = u->operands[i].slot.idx;
+            }
+        }
     } else {
         for (int i = 0; i < opcoc[u->opc]; ++i) {
             if (u->operands[i].kind == OP_SLOT && u->operands[i].slot.type == SUB_SLOT_TMP) {

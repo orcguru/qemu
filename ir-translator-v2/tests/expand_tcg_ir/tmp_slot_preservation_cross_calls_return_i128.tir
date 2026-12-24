@@ -1,0 +1,40 @@
+XMM0:$0x360
+XMM1:$0x3a0
+XMM2:$0x3e0
+XMM3:$0x420
+XMM4:$0x460
+XMM5:$0x4a0
+XMM6:$0x4e0
+XMM7:$0x520
+XMM8:$0x560
+XMM9:$0x5a0
+XMM10:$0x5e0
+XMM11:$0x620
+XMM12:$0x660
+XMM13:$0x6a0
+XMM14:$0x6e0
+XMM15:$0x720
+XMM_t0:$0xb60
+
+EXTERNAL:$0x143ae:
+add_i64 loc2,rdx,rsi
+add_i64 loc2,loc2,$0xfffffffffffffff0
+mov_i64 tmp9,loc2
+add_i64 tmp10,loc2,$0x8
+mb seq:rr
+call ld_i128,$0x2,$2,loc7,loc8,env,loc2,$0x42
+mov_i64 tmp13,loc7
+mov_i64 tmp14,loc8
+call dump_load,$0x1,$0,env,tmp9,tmp13
+call dump_load,$0x1,$0,env,tmp10,tmp14
+st_i64 loc7,env,$0xb60
+add_i64 tmp15,env,$0xb60
+call dump_store,$0x1,$0,env,tmp15,loc7
+st_i64 loc8,env,$0xb68
+add_i64 tmp17,env,$0xb68
+call dump_store,$0x1,$0,env,tmp17,loc8
+ld_vec v128,e8,tmp19,env,$0xb60
+mov_vec v128,e8,tmp20,tmp19
+st_vec v128,e8,tmp20,env,$0x3a0
+add_i64 rip,rip,$0x5
+jmp_direct $0x143b3
