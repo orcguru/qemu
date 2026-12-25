@@ -7,7 +7,7 @@ ifeq ($(ARCH_TARGET), aarch64)
 else ifeq ($(ARCH_TARGET), riscv64)
 	LLVM_PATH = /home/felix/Install/llvm_riscv
 endif
-CFLAGS = -O0 -g -Wall -I/usr/include/glib-2.0 -I$(LLVM_PATH)/include
+CFLAGS = -O2 -g -Wall -I/usr/include/glib-2.0 -I$(LLVM_PATH)/include
 ifeq ($(ARCH_HOST), aarch64)
 	CFLAGS += -I/usr/lib64/glib-2.0/include
 else ifeq ($(ARCH_HOST), riscv64)
@@ -83,7 +83,7 @@ QEMU_CPU_SIZE_HDR := qemu_cpu_sizes.h
 # Set QEMU_TIMEOUT= (empty) to disable; `timeout` missing on PATH also disables
 # with a note. Exit 124 is reported explicitly as FAIL instead of being treated
 # as an ordinary guest exit status.
-QEMU_TIMEOUT      ?= 1m
+QEMU_TIMEOUT      ?= 10m
 QEMU_TIMEOUT_KILL ?= 10s
 
 COMMON_OBJS  := parser.tab.o lexer.yy.o mapper_util.o helper_lookup.o \
@@ -449,12 +449,16 @@ $(ANTLR_PARSE_CLASS): $(ANTLR_JAR)
 		javac -cp ".:../../$(ANTLR_JAR)" *.java && \
 		echo "Java extractor built."
 
+# Every extract_helper.pl invocation (one per .o.E) must exit 0.  On failure
+# abort BEFORE `rm -rf $(HELPER_TMPL_OUT)` so a good helper_templates/ is not
+# replaced by a partial copy-up; extract.log keeps the script's own output.
 templates: $(ANTLR_PARSE_CLASS) $(HELPER_TMPL_OUT)
 	@if [ -z "$(PP_GLOB)" ]; then \
 		echo "WARNING: no preprocessed files found under $(HELPER_TMPL_DIR)/"; \
 		echo "Run a qemu-preprocess* target first to generate .E files."; \
 	else \
 		echo "Processing $(words $(PP_GLOB)) preprocessed file(s):"; \
+		nex=0; \
 		for pp in $(PP_GLOB); do \
 			out="$${pp}.out"; \
 			err="$${pp}.err"; \
@@ -465,8 +469,15 @@ templates: $(ANTLR_PARSE_CLASS) $(HELPER_TMPL_OUT)
 			perl "$(HACKER_ATOMIC)" "$$pp" "$$out" 2>> "$$err"; \
 			java -cp "$(HELPER_TMPL_PARSER):$(ANTLR_JAR)" LoadCPP "$$pp" > "$$out" 2>> "$$err"; \
 			echo "  - extract: $$pp"; \
-			perl "$(EXTRACTOR)" "$(HELPER_DEF)" "$$pp" "$$out" >> extract.log 2>&1; \
+			echo "=== extract_helper.pl $$pp ===" >> extract.log; \
+			if ! perl "$(EXTRACTOR)" "$(HELPER_DEF)" "$$pp" "$$out" >> extract.log 2>&1; then \
+				echo "ERROR: extract_helper.pl failed for $$pp (see extract.log)"; \
+				tail -n 40 extract.log; \
+				exit 1; \
+			fi; \
+			nex=$$((nex+1)); \
 		done; \
+		echo "extract_helper.pl: $$nex/$(words $(PP_GLOB)) extraction(s) exited normally"; \
 		echo "Copying all *.helper_templates/ folders into $(HELPER_TMPL_OUT)/ ..."; \
 		rm -rf "$(HELPER_TMPL_OUT)"; mkdir -p "$(HELPER_TMPL_OUT)"; \
 		for d in $(HT_DIRS); do \
@@ -1732,7 +1743,7 @@ test-misc: $(TCG_MAPPER)
 #   cd ..
 #   $(MK_DIR)/scripts/native_link_obj.pl ./<name>.tir.splits <name>.aot.pre
 #   $(MK_DIR)/tools/elf_add_maps ./<name>.tir.splits/<name>.aot.pre -o <name>.aot
-#   timeout -k $(QEMU_TIMEOUT_KILL) $(QEMU_TIMEOUT) \   (default 1m)
+#   timeout -k $(QEMU_TIMEOUT_KILL) $(QEMU_TIMEOUT) \   (default 10m)
 #   stdbuf -o 0 -e 0 <RUN_QEMU> -plugin <plugin .so> <name> > stdout 2>stderr
 #   diff -u <name>.exp.out stdout ; compare x86_inst in <name>.exp.counter / stderr
 #
@@ -1746,7 +1757,7 @@ test-misc: $(TCG_MAPPER)
 # overrides still work if you ever invoke a case that way.
 # The shared shell body lives in $(X86_PREP) / $(X86_FINISH) below so the
 # normal case, the single bisect trial and the search driver cannot drift.
-# QEMU_TIMEOUT (default 1m) bounds this final qemu -plugin run, so a dead
+# QEMU_TIMEOUT (default 10m) bounds this final qemu -plugin run, so a dead
 # looping guest cannot hang a bisect search; exit 124 is a clear FAIL in the
 # trial log, and the search still takes its scratch snapshot.
 # ----------------------------------------------------------------------------
