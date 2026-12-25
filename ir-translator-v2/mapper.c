@@ -627,9 +627,9 @@ LLVMValueRef get_input_val_for_operand(const Operand *op, StackAlloca *stack, co
         }
         val = load_from_stack_as_type(op->slot.type == SUB_SLOT_TMP ? &stack->tmp : &stack->xreg, op->slot.idx, op->slot.op_type, prefix, p_name);
         return val;
-    } else if (op->kind == OP_ARG && op->argidx == -1) {
+    } else if (op->kind == OP_ARG && op->arg.idx == -1) {
         return stack->arg_last;
-    } else if (op->kind == OP_ARG && op->argidx == -2) {
+    } else if (op->kind == OP_ARG && op->arg.idx == -2) {
         return stack->arg_last_but_one;
     }
     assert(0);
@@ -842,7 +842,7 @@ LLVMValueRef get_or_add_func_with_qemuaot_cc(const char *name, unsigned long hex
     // Trampoline may have already been defined
     LLVMValueRef F = LLVMGetNamedFunction(g_module, name);
     if (!F) {
-        LLVMTypeRef arg_types[XREG_MAX + 2 * XMM_COUNT + 1/*CPU*/ + MAX_ADDED_ARGS] = {NULL};
+        LLVMTypeRef arg_types[QEMUAOT_PARAM_COUNT] = {NULL};
         int arg_cnt = 0;
         for (int i = 0; i < (XREG_MAX + 2 * XMM_COUNT); ++i) {
             arg_types[arg_cnt++] = get_llvm_type(qemuaot_default_param_type[i]);
@@ -853,6 +853,7 @@ LLVMValueRef get_or_add_func_with_qemuaot_cc(const char *name, unsigned long hex
                 arg_types[arg_cnt++] = get_llvm_type(g_ctx->llvm_func_set.lists[sub_idx].added_param_type[i]);
             }
         }
+        assert(arg_cnt <= QEMUAOT_PARAM_COUNT);
         LLVMTypeRef f_type = LLVMFunctionType(LLVMVoidType(), arg_types, arg_cnt, 0);
         F = LLVMAddFunction(g_module, name, f_type);
         LLVMAddAttributeAtIndex(F, -1, g_attr_target_features);
@@ -885,7 +886,7 @@ LLVMValueRef get_or_add_func_with_qemuaot_cc(const char *name, unsigned long hex
 }
 
 static int setup_helper_template_arg_type(LLVMTypeRef *arg_types, int arg_cnt, HelperType h) {
-    for (int i = 0; i < MAX_ADDED_ARGS; ++i) {
+    for (int i = 0; i < MAX_HELPER_PARAM_CNT; ++i) {
         if (helper_template_arg_type[h][i] != LLVMInvalidType) {
             arg_types[arg_cnt++] = get_llvm_type(helper_template_arg_type[h][i]);
         }
@@ -964,7 +965,7 @@ LLVMValueRef get_or_add_helper_with_qemuaot_cc(HelperType h, const UnifiedInstr 
 LLVMValueRef get_or_add_func_with_default_cc(HelperType h, const UnifiedInstr *u) {
     LLVMValueRef TF = LLVMGetNamedFunction(g_module, helper_str[h]);
     if (!TF) {
-        LLVMTypeRef arg_types[MAX_ADDED_ARGS] = {NULL};
+        LLVMTypeRef arg_types[MAX_HELPER_PARAM_CNT] = {NULL};
         int arg_cnt = 0;
         assert(u->operands[TCG_CALL_OUT_FLAG_IDX].kind == OP_IMM);
         assert(u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 0 || u->operands[TCG_CALL_PREFIX_COUNT].kind == OP_SLOT);
@@ -974,11 +975,11 @@ LLVMValueRef get_or_add_func_with_default_cc(HelperType h, const UnifiedInstr *u
             assert(helper_arg_type[h][arg_type_idx] != LLVMInvalidType);
             arg_types[arg_cnt++] = get_llvm_type(helper_arg_type[h][arg_type_idx++]);
         }
-        assert(arg_cnt <= MAX_ADDED_ARGS);
+        assert(arg_cnt <= MAX_HELPER_PARAM_CNT);
         assert(u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 0 || u->operands[TCG_CALL_PREFIX_COUNT].slot.op_type == helper_return_type[h]);
 
         LLVMTypeRef RetTy = helper_return_type[h] ? get_llvm_type(helper_return_type[h]) : LLVMVoidType();
-        if (h == helper_ld_i128) {
+        if (h > HELPER_RETURN_I128_BEGIN && h < HELPER_RETURN_I128_END) {
             LLVMTypeRef RetElems[2] = {get_llvm_type(LLVMInt64), get_llvm_type(LLVMInt64)};
             RetTy = LLVMStructType(RetElems, 2, 0);
         }
@@ -1075,7 +1076,7 @@ static StackAlloca *setup_stack(TcgContext *ctx, LLVMValueRef F, FuncInstrList *
             if (!u) {
                 continue;
             }
-            LLVMTypeRef arg_types[XREG_MAX + 2 * XMM_COUNT + 1/*CPU*/ + MAX_ADDED_ARGS] = {NULL};
+            LLVMTypeRef arg_types[QEMUAOT_PARAM_COUNT] = {NULL};
             int arg_cnt = 0;
             for (int j = 0; j < XREG_MAX; ++j) {
                 arg_types[arg_cnt++] = get_llvm_type(qemuaot_default_param_type[j]);
@@ -1102,11 +1103,13 @@ static StackAlloca *setup_stack(TcgContext *ctx, LLVMValueRef F, FuncInstrList *
                         arg_types[arg_cnt++] = get_llvm_type(sub_f->added_param_type[j]);
                     }
                 }
+                assert(arg_cnt <= QEMUAOT_PARAM_COUNT);
                 f_type = LLVMFunctionType(LLVMVoidType(), arg_types, arg_cnt, 0);
             } else {
                 assert(u->operands[1].kind == OP_SYMBOL);
                 HelperType h = u->operands[1].symbol;
                 arg_cnt = setup_helper_template_arg_type(arg_types, arg_cnt, h);
+                assert(arg_cnt <= QEMUAOT_PARAM_COUNT);
                 f_type = LLVMFunctionType((HELPER_TEMPLATE_ENABLED_NOSPLIT(h)) ? get_llvm_type(helper_return_type[h]) : LLVMVoidType(), arg_types, arg_cnt, 0);
             }
             stack->tmp.llvm_ty[i] = f_type;

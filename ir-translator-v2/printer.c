@@ -85,12 +85,12 @@ void print_operand(Operand *op, int is_output) {
         }
         break;
     case OP_ARG:
-        if (op->argidx == -1) {
+        if (op->arg.idx == -1) {
             printf("__last_arg__");
-        } else if (op->argidx == -2) {
+        } else if (op->arg.idx == -2) {
             printf("__last_but_one_arg__");
         } else {
-            printf("arg%d", op->argidx);
+            printf("arg%d", op->arg.idx);
         }
         break;
     default:

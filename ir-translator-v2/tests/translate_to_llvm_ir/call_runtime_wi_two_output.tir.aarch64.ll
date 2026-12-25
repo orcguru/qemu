@@ -501,7 +501,7 @@ entry:
   %env = getelementptr i8, ptr %cpu, i64 11424
 ; ======== TCG [0] mov_i64 [cc_dst],__last_arg__ ========
   store i64 %rv1, ptr %cc_dst.stack, align 8, !tbaa !0, !tcg.op !105
-; ======== TCG [1] mov_i64 [cc_src],arg-2 ========
+; ======== TCG [1] mov_i64 [cc_src],__last_but_one_arg__ ========
   store i64 %rv, ptr %cc_src.stack, align 8, !tbaa !0, !tcg.op !106
 ; ======== TCG [2] func_addr t1,0x2,0x0 ========
   store ptr @Fx2, ptr %tmp1.stack, align 8, !tbaa !0, !tcg.op !107
@@ -628,6 +628,6 @@ attributes #1 = { nounwind "target-features"="+neon,+crypto,-outline-atomics" }
 !103 = !{!"[94] ld_vec v128,e8,[v27],env:0x6b0"}
 !104 = !{!"[95] tail_call_qemuaot __last_arg__,cc_src,cc_dst VEC_ARGS:"}
 !105 = !{!"[0] mov_i64 [cc_dst],__last_arg__"}
-!106 = !{!"[1] mov_i64 [cc_src],arg-2"}
+!106 = !{!"[1] mov_i64 [cc_src],__last_but_one_arg__"}
 !107 = !{!"[2] func_addr t1,0x2,0x0"}
 !108 = !{!"[3] tail_call_qemuaot t1 VEC_ARGS:"}

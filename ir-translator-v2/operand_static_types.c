@@ -241,7 +241,7 @@ const uint8_t opcmem_addr_nzidx[OPCODE_MAX] = {
 };
 
 // Make sure argument type matches, otherwise inline could not happen!
-const LLVMType helper_template_arg_type[HELPER_MAX][MAX_ADDED_ARGS] = {
+const LLVMType helper_template_arg_type[HELPER_MAX][MAX_HELPER_PARAM_CNT] = {
     [helper_cc_compute_all] = {LLVMInt64, LLVMInt64, LLVMInt64, LLVMInt32},
     [helper_cc_compute_c] = {LLVMInt64, LLVMInt64, LLVMInt64, LLVMInt32},
     [helper_cc_compute_nz] = {LLVMInt64, LLVMInt64, LLVMInt32},
@@ -476,7 +476,7 @@ const LLVMType helper_template_arg_type[HELPER_MAX][MAX_ADDED_ARGS] = {
     [helper_atomic_xor_fetchw_le] = {LLVMInt64, LLVMInt32, LLVMInt32},
 };
 
-const char *helper_template_arg_name[HELPER_MAX][MAX_ADDED_ARGS] = {
+const char *helper_template_arg_name[HELPER_MAX][MAX_HELPER_PARAM_CNT] = {
     [helper_cc_compute_all] = {"dst", "src1", "src2", "op"},
     [helper_cc_compute_c] = {"dst", "src1", "src2", "op"},
     [helper_cc_compute_nz] = {"dst", "src1", "op"},
@@ -711,7 +711,7 @@ const char *helper_template_arg_name[HELPER_MAX][MAX_ADDED_ARGS] = {
     [helper_atomic_xor_fetchw_le] = {"addr", "val", "oi"},
 };
 
-const LLVMType helper_arg_type[HELPER_MAX][MAX_ADDED_ARGS] = {
+const LLVMType helper_arg_type[HELPER_MAX][MAX_HELPER_PARAM_CNT] = {
     [helper_aaa] = {LLVMInt64},
     [helper_aad] = {LLVMInt64, LLVMInt64},
     [helper_aam] = {LLVMInt64, LLVMInt64},
@@ -1783,8 +1783,8 @@ const LLVMType helper_arg_type[HELPER_MAX][MAX_ADDED_ARGS] = {
     [helper_iret_ind] = {LLVMInt64},
 };
 
-const char *helper_runtime_arg_name[MAX_ADDED_ARGS] = {
-    "arg0", "arg1", "arg2", "arg3", "arg4", "arg5"
+const char *helper_runtime_arg_name[MAX_HELPER_PARAM_CNT] = {
+    "arg0", "arg1", "arg2", "arg3", "arg4", "arg5", "arg6"
 };
 
 const char *qemuaot_default_param_name[XREG_MAX + 2 * XMM_COUNT] = {
@@ -1931,11 +1931,9 @@ const LLVMType helper_return_type[HELPER_MAX] = {
     [helper_atomic_cmpxchgl_le] = LLVMInt32,
     [helper_atomic_cmpxchgq_be] = LLVMInt64,
     [helper_atomic_cmpxchgq_le] = LLVMInt64,
-    ///NOTICE: Int128 not supported
     [helper_atomic_cmpxchgo_be] = LLVMInt64,
     [helper_atomic_cmpxchgo_le] = LLVMInt64,
     [helper_nonatomic_cmpxchgo] = LLVMInt64,
-    ///---
     [helper_atomic_fetch_addb] = LLVMInt32,
     [helper_atomic_fetch_addw_le] = LLVMInt32,
     [helper_atomic_fetch_addw_be] = LLVMInt32,

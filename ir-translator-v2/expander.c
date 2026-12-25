@@ -59,7 +59,7 @@ void sanity_check_op_type_solid(const TcgContext *ctx) {
 #define LABEL_OP(lbl)       ((Operand){ .kind = OP_LABEL, .label = (lbl) })
 #define RELOP_OP(r)         ((Operand){ .kind = OP_RELOP, .relop = (r) })
 #define SYMBOL_OP(sym)      ((Operand){ .kind = OP_SYMBOL, .symbol = (sym) })
-#define ARG_OP(pos)         ((Operand){ .kind = OP_ARG,   .argidx = (pos) })
+#define ARG_OP(pos, ty)     ((Operand){ .kind = OP_ARG, .arg.idx = (pos), .arg.op_type = (ty) })
 #define ATTR_STORAGE_OP(nonatomic, align, sz, e)                           \
     ((Operand){ .kind = OP_ATTR, .attr_info = {                            \
         .subt = SUB_ATTR_STORAGE,                                          \
@@ -431,6 +431,25 @@ void expand_tmp_slot_preservation(TcgContext *ctx) {
         UnifiedInstr *c = u;
         u = u->next;
 
+        // Below three helpers need shadow stack to pass argument
+        // -helper_atomic_cmpxchgo_be
+        // -helper_atomic_cmpxchgo_le
+        // -helper_nonatomic_cmpxchgo
+        assert(c->operands[0].kind == OP_SYMBOL);
+        HelperType h = c->operands[0].symbol;
+        int ss_arg_cnt = 0;
+        if (!HELPER_TEMPLATE_ENABLED(h)) {
+            if (helper_arg_type[h][MAX_QEMUAOT_PARAM_CNT - 1] != LLVMInvalidType) {
+                int total_arg_cnt = 1;
+                for (int i = 0; i < MAX_HELPER_PARAM_CNT; ++i) {
+                    if (helper_arg_type[h][i] != LLVMInvalidType) {
+                        total_arg_cnt += 1;
+                    }
+                }
+                ss_arg_cnt = total_arg_cnt - MAX_QEMUAOT_PARAM_CNT;
+            }
+        }
+
         uint64_t accumulated = 0;
         for (int i = 0; i < ctx->words_needed; ++i) {
             buf[i] = ctx->reaching_def_exclude_self_def[uidx * ctx->words_needed + i] & (ctx->unexpected_branch[uidx] ? -1UL : ctx->forward_use[uidx * ctx->words_needed + i]);
@@ -438,7 +457,7 @@ void expand_tmp_slot_preservation(TcgContext *ctx) {
         }
         // Instructions to backup slot contents
         if (accumulated) {
-            uint64_t tmp_slot_preserve_offset = 16;
+            uint64_t tmp_slot_preserve_offset = 16 + 16 * ss_arg_cnt;
             int tmp2 = get_next_tmp_idx(ctx);
             int tmp3 = get_next_tmp_idx(ctx);
             // - LOAD the shadow stack ptr
@@ -499,7 +518,7 @@ void expand_tmp_slot_preservation(TcgContext *ctx) {
         // Instructions to restore slot contents
         if (accumulated) {
             UnifiedInstr *c_next = c->next;
-            uint64_t tmp_slot_preserve_offset = 16;
+            uint64_t tmp_slot_preserve_offset = 16 + 16 * ss_arg_cnt;
             int tmp2 = get_next_tmp_idx(ctx);
             int tmp3 = get_next_tmp_idx(ctx);
             // - LOAD the shadow stack ptr
@@ -844,7 +863,7 @@ int get_vector_spill_info(const UnifiedInstr *u,
 void setup_additional_param(FuncInstrList *f, HelperType h, bool with_nc, int with_rv_cnt, LLVMType rv_type) {
     int collapsed_arg_cnt = 0;
     int cnt = 0;
-    for (; collapsed_arg_cnt < MAX_ADDED_ARGS && helper_template_arg_type[h][collapsed_arg_cnt] != LLVMInvalidType; ++collapsed_arg_cnt) ;
+    for (; collapsed_arg_cnt < MAX_HELPER_PARAM_CNT && helper_template_arg_type[h][collapsed_arg_cnt] != LLVMInvalidType; ++collapsed_arg_cnt) ;
     cnt = collapsed_arg_cnt;
     if (with_nc)
         cnt += 1;
@@ -873,6 +892,7 @@ void setup_additional_param(FuncInstrList *f, HelperType h, bool with_nc, int wi
  */
 void setup_additional_runtime_param(FuncInstrList *f, int argc, bool with_nc,
                                     const UnifiedInstr *u, HelperType h) {
+    assert(argc <= MAX_HELPER_PARAM_CNT);
     int cnt = 0;
     cnt = argc;
     if (with_nc)
@@ -924,12 +944,12 @@ static void move_rv_to_next(TcgContext *ctx, const UnifiedInstr *orig_u, Unified
     if (update_u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 2) {
         EMIT_INSTR_BEFORE(ctx, &(ctx->llvm_func_set.lists[nfidx].head), &(ctx->llvm_func_set.lists[nfidx].tail), ctx->llvm_func_set.lists[nfidx].head, mov_i64, 0, 0,
             SLOT_OP_EXTRA(update_u->operands[op_idx].slot.type, update_u->operands[op_idx].slot.idx, update_u->operands[op_idx].slot.op_type),
-            ARG_OP(-2));
+            ARG_OP(-2, update_u->operands[op_idx].slot.op_type));
         op_idx += 1;
     }
     EMIT_INSTR_BEFORE(ctx, &(ctx->llvm_func_set.lists[nfidx].head), &(ctx->llvm_func_set.lists[nfidx].tail), ctx->llvm_func_set.lists[nfidx].head, mov_i64, 0, 0,
         SLOT_OP_EXTRA(update_u->operands[op_idx].slot.type, update_u->operands[op_idx].slot.idx, update_u->operands[op_idx].slot.op_type),
-        ARG_OP(-1));
+        ARG_OP(-1, update_u->operands[op_idx].slot.op_type));
     setup_additional_param(&(ctx->llvm_func_set.lists[nfidx]), not_a_helper, false/*with_nc*/, update_u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val/*with_rv*/, update_u->operands[TCG_CALL_PREFIX_COUNT].slot.op_type);
     memmove(&update_u->operands[TCG_CALL_PREFIX_COUNT], &update_u->operands[TCG_CALL_PREFIX_COUNT + update_u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val],
            (update_u->operand_count - TCG_CALL_PREFIX_COUNT - update_u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) * sizeof(Operand));
@@ -1179,11 +1199,13 @@ int create_trampoline_for_inline_exception(TcgContext *ctx,
                 nc->operands[i].slot.op_type = LLVMInt64;
             } else {
                 nc->operands[i].kind = OP_ARG;
-                nc->operands[i].argidx = arg_idx++;
+                nc->operands[i].arg.idx = arg_idx++;
+                nc->operands[i].arg.op_type = LLVMInvalidType;
             }
         } else {
             nc->operands[i].kind = OP_ARG;
-            nc->operands[i].argidx = arg_idx++;
+            nc->operands[i].arg.idx = arg_idx++;
+            nc->operands[i].arg.op_type = LLVMInvalidType;
         }
     }
 
@@ -1220,7 +1242,7 @@ int create_trampoline_for_inline_exception(TcgContext *ctx,
         // - tail_call_qemuaot next,helper_out
         // tail_call_qemuaot OP_LASTARG,helper_out
         EMIT_INSTR_APPEND_LIST(ctx, &result, tail_call_qemuaot, 0, 0,
-            ARG_OP(-1),
+            ARG_OP(-1, LLVMInt64),
             IMM_OP(0),
             IMM_OP(0),
             SLOT_OP_EXTRA(u->operands[TCG_CALL_PREFIX_COUNT].slot.type, u->operands[TCG_CALL_PREFIX_COUNT].slot.idx, u->operands[TCG_CALL_PREFIX_COUNT].slot.op_type));
@@ -1228,7 +1250,7 @@ int create_trampoline_for_inline_exception(TcgContext *ctx,
         // - tail_call_qemuaot next
         // tail_call_qemuaot OP_LASTARG
         EMIT_INSTR_APPEND_LIST(ctx, &result, tail_call_qemuaot, 0, 0,
-            ARG_OP(-1),
+            ARG_OP(-1, LLVMInt64),
             IMM_OP(0),
             IMM_OP(0));
     }
@@ -1423,16 +1445,69 @@ int create_trampoline_for_runtime(TcgContext *ctx,
         nc->operands[0].symbol = helper_jit;
     }
     int argc = 0;
-    for (int i = get_first_input_idx_on_call(u); i < nc->operand_count; ++i) {
+    int i = get_first_input_idx_on_call(u);
+    for (; i < nc->operand_count; ++i) {
+        if ((argc + 1) >= MAX_QEMUAOT_PARAM_CNT) {
+            break;
+        }
         nc->operands[i].kind = OP_ARG;
-        nc->operands[i].argidx = argc++;
+        nc->operands[i].arg.idx = argc++;
+        nc->operands[i].arg.op_type = helper_arg_type[h][nc->operands[i].arg.idx];
+    }
+
+    // Setup params for LLVM IR
+    setup_additional_runtime_param(&result, argc, will_return_back, u, h);
+
+    if (i < nc->operand_count) {
+        uint64_t tmp_slot_preserve_offset = 16;
+        int tmp2 = get_next_tmp_idx(ctx);
+        int tmp3 = get_next_tmp_idx(ctx);
+        // - LOAD the shadow stack ptr
+        // ld_i64 tmp_N2,env,-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV
+        EMIT_INSTR_APPEND_LIST(ctx, &result, ld_i64, 0, 0,
+                          SLOT_OP(SUB_SLOT_TMP, tmp2),
+                          ENV_OP(0), IMM_OP(-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV));
+
+        for (; i < nc->operand_count; ++i) {
+            // - CALCULATE negative offset into the shadow stack
+            // sub_i64 tmp_N3, tmp_N2, $tmp_slot_preserve_offset
+            assert(tmp_slot_preserve_offset < TMP_SLOT_PRESERVE_OFFSET_MAX);
+            EMIT_INSTR_APPEND_LIST(ctx, &result, sub_i64, 0, 0,
+                                   SLOT_OP(SUB_SLOT_TMP, tmp3), SLOT_OP(SUB_SLOT_TMP, tmp2), IMM_OP(tmp_slot_preserve_offset));
+            tmp_slot_preserve_offset += 16;
+            SrcSizeType src_sz = INVALID_SRCSIZE;
+            int tmp4 = get_next_tmp_idx(ctx);
+            assert(argc < MAX_HELPER_PARAM_CNT);
+            LLVMType ty = helper_arg_type[h][argc];
+            switch (ty) {
+            case LLVMInt64:
+                src_sz += (SRC8B - SRC4B);
+            case LLVMInt32:
+                src_sz += (SRC4B - SRC2B);
+            case LLVMInt16:
+                src_sz += (SRC2B - SRC1B);
+            case LLVMInt8:
+                src_sz += (SRC1B - INVALID_SRCSIZE);
+                // - RESTORE tmp slot
+                // qemu_ld_i64 i,tmp_N3,attr:ATOM_IFALIGN,ALIGN_16,$src_sz
+                EMIT_INSTR_APPEND_LIST(ctx, &result, qemu_ld_i64, 0, 0,
+                    SLOT_OP(SUB_SLOT_TMP, tmp4),
+                    SLOT_OP(SUB_SLOT_TMP, tmp3),
+                    ATTR_STORAGE_OP(ATOM_IFALIGN, ALIGN_16, src_sz, ZERO));
+                break;
+            default:
+                assert(0);
+            }
+            nc->operands[i].kind = OP_SLOT;
+            nc->operands[i].slot.type = SUB_SLOT_TMP;
+            nc->operands[i].slot.idx = tmp4;
+            nc->operands[i].slot.op_type = ty;
+            argc += 1;
+        }
     }
 
     // Emit call fixed native helper
     func_list_append(&result, nc);
-
-    // Setup params for LLVM IR
-    setup_additional_runtime_param(&result, argc, will_return_back, u, h);
 
     if (!will_return_back) {
         ctx->llvm_func_set.lists[func_idx] = result;
@@ -1481,13 +1556,13 @@ int create_trampoline_for_runtime(TcgContext *ctx,
         // tail_call_qemuaot OP_LASTARG,helper_out
         if (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 1) {
             EMIT_INSTR_APPEND_LIST(ctx, &result, tail_call_qemuaot, 0, 0,
-                ARG_OP(-1),
+                ARG_OP(-1, LLVMInt64),
                 IMM_OP(0),
                 IMM_OP(0),
                 SLOT_OP_EXTRA(u->operands[TCG_CALL_PREFIX_COUNT].slot.type, u->operands[TCG_CALL_PREFIX_COUNT].slot.idx, u->operands[TCG_CALL_PREFIX_COUNT].slot.op_type));
         } else if (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val == 2) {
             EMIT_INSTR_APPEND_LIST(ctx, &result, tail_call_qemuaot, 0, 0,
-                ARG_OP(-1),
+                ARG_OP(-1, LLVMInt64),
                 IMM_OP(0),
                 IMM_OP(0),
                 SLOT_OP_EXTRA(u->operands[TCG_CALL_PREFIX_COUNT].slot.type, u->operands[TCG_CALL_PREFIX_COUNT].slot.idx, u->operands[TCG_CALL_PREFIX_COUNT].slot.op_type),
@@ -1499,7 +1574,7 @@ int create_trampoline_for_runtime(TcgContext *ctx,
         // - tail_call_qemuaot next
         // tail_call_qemuaot OP_LASTARG
         EMIT_INSTR_APPEND_LIST(ctx, &result, tail_call_qemuaot, 0, 0,
-            ARG_OP(-1),
+            ARG_OP(-1, LLVMInt64),
             IMM_OP(0),
             IMM_OP(0));
     }
@@ -1556,7 +1631,12 @@ void expand_call_runtime(TcgContext *ctx) {
             size_t sz = sizeof(UnifiedInstr) + (u->operand_count + 2) * sizeof(Operand);
             UnifiedInstr *uu = calloc(1, sz);
             uu->opc = tail_call_qemuaot;
-            for (int i = 0; i < u->operand_count; ++i) {
+            int i = 0;
+            int argc = 0;
+            for (; i < u->operand_count; ++i) {
+                if ((argc + 1) >= MAX_QEMUAOT_PARAM_CNT) {
+                  break;
+                }
                 if (u->operands[i].kind == OP_VEC) {
                     int tmp2 = get_next_tmp_idx(ctx);
                     uint64_t off = get_vec_offset(u->operands[i].vec.idx);
@@ -1572,8 +1652,53 @@ void expand_call_runtime(TcgContext *ctx) {
                 } else {
                     uu->operands[i] = u->operands[i];
                 }
+                if (i >= get_first_input_idx_on_call(u)) {
+                    argc += 1;
+                }
             }
-            uu->operand_count = u->operand_count;
+            uu->operand_count = i;
+            if (i < u->operand_count) {
+                uint64_t tmp_slot_preserve_offset = 16;
+                int tmp2 = get_next_tmp_idx(ctx);
+                int tmp3 = get_next_tmp_idx(ctx);
+                // - LOAD the shadow stack ptr
+                // ld_i64 tmp_N2,env,-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV
+                EMIT_INSTR_BEFORE(ctx, &(ctx->llvm_func_set.lists[fi].head), &(ctx->llvm_func_set.lists[fi].tail), u, ld_i64, 0, 0,
+                                  SLOT_OP(SUB_SLOT_TMP, tmp2),
+                                  ENV_OP(0), IMM_OP(-DISTANCE_FROM_SHADOW_STACK_POINTER_TO_ENV));
+
+                for (; i < u->operand_count; ++i) {
+                    // - CALCULATE negative offset into the shadow stack
+                    // sub_i64 tmp_N3, tmp_N2, $tmp_slot_preserve_offset
+                    assert(tmp_slot_preserve_offset < TMP_SLOT_PRESERVE_OFFSET_MAX);
+                    EMIT_INSTR_BEFORE(ctx, &(ctx->llvm_func_set.lists[fi].head), &(ctx->llvm_func_set.lists[fi].tail), u, sub_i64, 0, 0,
+                                           SLOT_OP(SUB_SLOT_TMP, tmp3), SLOT_OP(SUB_SLOT_TMP, tmp2), IMM_OP(tmp_slot_preserve_offset));
+                    tmp_slot_preserve_offset += 16;
+                    SrcSizeType src_sz = INVALID_SRCSIZE;
+                    assert(argc < MAX_HELPER_PARAM_CNT);
+                    LLVMType ty = helper_arg_type[h][argc];
+                    switch (ty) {
+                    case LLVMInt64:
+                        src_sz += (SRC8B - SRC4B);
+                    case LLVMInt32:
+                        src_sz += (SRC4B - SRC2B);
+                    case LLVMInt16:
+                        src_sz += (SRC2B - SRC1B);
+                    case LLVMInt8:
+                        src_sz += (SRC1B - INVALID_SRCSIZE);
+                        // - BACKUP tmp slot
+                        // qemu_st_i64 i,tmp_N3,attr:ATOM_IFALIGN,ALIGN_16,$src_sz
+                        EMIT_INSTR_BEFORE(ctx, &(ctx->llvm_func_set.lists[fi].head), &(ctx->llvm_func_set.lists[fi].tail), u, qemu_st_i64, 0, 0,
+                            u->operands[i],
+                            SLOT_OP(SUB_SLOT_TMP, tmp3),
+                            ATTR_STORAGE_OP(ATOM_IFALIGN, ALIGN_16, src_sz, ZERO));
+                        break;
+                    default:
+                        assert(0);
+                    }
+                    argc += 1;
+                }
+            }
             Operand ec;
             ec.kind = OP_SLOT;
             ec.slot.type = SUB_SLOT_TMP;

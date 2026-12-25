@@ -8,7 +8,8 @@
 #define XMM_TMP_IDX                 16
 #define MAX_INLINE_VEC_ARG_CNT      4
 
-#define MAX_ADDED_ARGS              7
+#define MAX_QEMUAOT_PARAM_CNT       6
+#define MAX_HELPER_PARAM_CNT        7
 #define STACK_INDEX_SHIFT           10
 #define TCG_CALL_OUT_FLAG_IDX       2
 #define TCG_CALL_PREFIX_COUNT       3
@@ -68,6 +69,8 @@ typedef enum __attribute__((packed)) {
     XREG_TYPE_LIST
     #undef X
 } XRegType;
+
+#define QEMUAOT_PARAM_COUNT         (XREG_MAX + 2 * XMM_COUNT + 1/*CPU*/ + MAX_QEMUAOT_PARAM_CNT)
 
 #define ENV_OFFSET_rax  0x0
 #define ENV_OFFSET_rcx  0x8
@@ -400,7 +403,6 @@ typedef enum __attribute__((packed)) {
     X(helper_lar) \
     X(helper_lcall_protected) \
     X(helper_lcall_real) \
-    X(helper_ld_i128) \
     X(helper_ldmxcsr) \
     X(helper_ljmp_protected) \
     X(helper_lldt) \
@@ -411,9 +413,12 @@ typedef enum __attribute__((packed)) {
     X(helper_ltr) \
     X(helper_maskmov_mmx) \
     X(helper_memset) \
+    X(HELPER_RETURN_I128_BEGIN) \
+    X(helper_ld_i128) \
     X(helper_atomic_cmpxchgo_be) \
     X(helper_atomic_cmpxchgo_le) \
     X(helper_nonatomic_cmpxchgo) \
+    X(HELPER_RETURN_I128_END) \
     X(helper_packssdw_mmx) \
     X(helper_packsswb_mmx) \
     X(helper_packuswb_mmx) \

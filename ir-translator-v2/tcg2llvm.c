@@ -836,7 +836,7 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
     LLVMTypeRef f_type = NULL;
     LLVMValueRef loaded_fn = NULL;
     bool callee_scalable = false;
-    LLVMTypeRef arg_types[XREG_MAX + 2 * XMM_COUNT + 1/*CPU*/ + MAX_ADDED_ARGS] = {NULL};
+    LLVMTypeRef arg_types[QEMUAOT_PARAM_COUNT] = {NULL};
     int arg_cnt = 0;
     for (int i = 0; i < (XREG_MAX + 2 * XMM_COUNT); ++i) {
         arg_types[arg_cnt++] = get_llvm_type(qemuaot_default_param_type[i]);
@@ -873,18 +873,19 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
         }
         loaded_fn = LLVMBuildLoad2(builder, LLVMPointerType(f_type, 0), stack->tmp.alloca[func_slot], assemble_name_2(&var_name[0], sizeof(var_name), prefix, "loaded_fn"));
     } else {
-        assert(u->operands[0].kind == OP_ARG && u->operands[0].argidx == -1);
+        assert(u->operands[0].kind == OP_ARG && u->operands[0].arg.idx == -1);
         for (int i = (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) : TCG_CALL_PREFIX_COUNT);
              i < u->operand_count; ++i) {
             assert(u->operands[i].kind == OP_SLOT);
             arg_types[arg_cnt++] = get_llvm_type(u->operands[i].slot.op_type);
         }
+        assert(arg_cnt <= QEMUAOT_PARAM_COUNT);
         // This is the tail call to the next call pointer
         f_type = LLVMFunctionType(LLVMVoidType(), arg_types, arg_cnt, 0);
         loaded_fn = LLVMBuildIntToPtr(builder, LLVMGetParam(F, (LLVMCountParams(F) - 1)), LLVMPointerType(f_type, 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "loaded_fn"));
     }
 
-    LLVMValueRef call_args[XREG_MAX + 2 * XMM_COUNT + 1/*CPU*/ + MAX_ADDED_ARGS] = {NULL};
+    LLVMValueRef call_args[QEMUAOT_PARAM_COUNT] = {NULL};
     arg_cnt = 0;
     for (int i = 0; i < XREG_MAX; ++i) {
         if (stack->xreg.alloca[i]) {
@@ -913,10 +914,10 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
             LLVMValueRef env_val = LLVMBuildPtrToInt(builder, stack->env, get_llvm_type(LLVMInt64), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "env_val"));
             call_args[arg_cnt++] = LLVMBuildAdd(builder, env_val, LLVMConstInt(get_llvm_type(LLVMInt64), u->operands[i].env.offset, 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "env_pointer"));
         } else if (u->operands[i].kind == OP_ARG) {
-            if (u->operands[i].argidx == -1) {
+            if (u->operands[i].arg.idx == -1) {
                 call_args[arg_cnt++] = LLVMGetParam(F, (LLVMCountParams(F) - 1));
             } else {
-                call_args[arg_cnt++] = LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT + 1 + u->operands[i].argidx));
+                call_args[arg_cnt++] = LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT + 1 + u->operands[i].arg.idx));
             }
         } else if (u->operands[i].kind != OP_VEC) {
             LLVMValueRef arg = get_input_val_for_operand(&u->operands[i], stack, prefix);
@@ -935,6 +936,7 @@ void translate_call_qemuaot(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca 
         uint64_t call_qemuaot_pos = DISTANCE_FROM_COUNTER_CALL_QEMUAOT_TO_ENV;
         update_counter(LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT)), &call_qemuaot_pos, 1, 1, prefix);
     }
+    assert(arg_cnt <= QEMUAOT_PARAM_COUNT);
     LLVMValueRef call_inst = BUILD_CALL2(builder, f_type, loaded_fn, call_args, arg_cnt, u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? assemble_name_2(&var_name[0], sizeof(var_name), prefix, "cr") : "");
     if (is_tail) {
         LLVMSetTailCall(call_inst, 1);
@@ -958,7 +960,7 @@ void translate_call_default(LLVMBuilderRef builder, LLVMValueRef F, FuncInstrLis
     assert(u->operands[0].kind == OP_SYMBOL);
     HelperType h = u->operands[0].symbol;
     LLVMValueRef TF = get_or_add_func_with_default_cc(h, u);
-    LLVMValueRef call_args[MAX_ADDED_ARGS] = {NULL};
+    LLVMValueRef call_args[MAX_HELPER_PARAM_CNT] = {NULL};
     int arg_cnt = 0;
     assert(u->operands[TCG_CALL_OUT_FLAG_IDX].kind == OP_IMM);
     for (int i = (u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? (TCG_CALL_PREFIX_COUNT + u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val) : TCG_CALL_PREFIX_COUNT);
@@ -966,18 +968,18 @@ void translate_call_default(LLVMBuilderRef builder, LLVMValueRef F, FuncInstrLis
         if (u->operands[i].kind == OP_ENV && u->operands[i].env.offset == 0) {
             call_args[arg_cnt++] = LLVMBuildPtrToInt(builder, stack->env, get_llvm_type(LLVMInt64), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "env"));
         } else if (u->operands[i].kind == OP_ARG) {
-            if (u->operands[i].argidx == -1) {
+            if (u->operands[i].arg.idx == -1) {
                 assert(LLVMCountParams(F) > (XREG_MAX + 2 * XMM_COUNT + 1));
                 call_args[arg_cnt++] = LLVMGetParam(F, (LLVMCountParams(F) - 1));
             } else {
-                assert((XREG_MAX + 2 * XMM_COUNT + 1 + u->operands[i].argidx) < LLVMCountParams(F));
-                assert(f->added_param_type[u->operands[i].argidx] <= LLVMInt64);
-                LLVMValueRef arg = LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT + 1 + u->operands[i].argidx));
-                assert(arg_cnt < MAX_ADDED_ARGS);
+                assert((XREG_MAX + 2 * XMM_COUNT + 1 + u->operands[i].arg.idx) < LLVMCountParams(F));
+                assert(f->added_param_type[u->operands[i].arg.idx] <= LLVMInt64);
+                LLVMValueRef arg = LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT + 1 + u->operands[i].arg.idx));
+                assert(arg_cnt < MAX_HELPER_PARAM_CNT);
                 assert(helper_arg_type[h][arg_cnt] != LLVMInvalidType);
-                if (f->added_param_type[u->operands[i].argidx] < helper_arg_type[h][arg_cnt]) {
+                if (f->added_param_type[u->operands[i].arg.idx] < helper_arg_type[h][arg_cnt]) {
                     arg = LLVMBuildZExt(builder, arg, get_llvm_type(helper_arg_type[h][arg_cnt]), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "arg_zext"));
-                } else if (f->added_param_type[u->operands[i].argidx] > helper_arg_type[h][arg_cnt]) {
+                } else if (f->added_param_type[u->operands[i].arg.idx] > helper_arg_type[h][arg_cnt]) {
                     arg = LLVMBuildTrunc(builder, arg, get_llvm_type(helper_arg_type[h][arg_cnt]), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "arg_trunc"));
                 }
                 call_args[arg_cnt++] = arg;
@@ -985,7 +987,7 @@ void translate_call_default(LLVMBuilderRef builder, LLVMValueRef F, FuncInstrLis
         } else {
             LLVMValueRef arg = get_input_val_for_operand(&u->operands[i], stack, prefix);
             LLVMTypeRef arg_type = LLVMTypeOf(arg);
-            assert(arg_cnt < MAX_ADDED_ARGS);
+            assert(arg_cnt < MAX_HELPER_PARAM_CNT);
             assert(helper_arg_type[h][arg_cnt] != LLVMInvalidType);
             LLVMTypeRef arg_type_exp = get_llvm_type(helper_arg_type[h][arg_cnt]);
             if (LLVMGetIntTypeWidth(arg_type) < LLVMGetIntTypeWidth(arg_type_exp)) {
@@ -1003,6 +1005,7 @@ void translate_call_default(LLVMBuilderRef builder, LLVMValueRef F, FuncInstrLis
         update_counter(LLVMGetParam(F, (XREG_MAX + 2 * XMM_COUNT)), &call_default_pos, 1, 1, prefix);
     }
     setup_env_for_stack_switch(builder, stack, prefix);
+    assert(arg_cnt <= MAX_HELPER_PARAM_CNT);
     LLVMValueRef call_inst = BUILD_CALL2(builder, LLVMGlobalGetValueType(TF), TF, call_args, arg_cnt, u->operands[TCG_CALL_OUT_FLAG_IDX].imm.val ? assemble_name_2(&var_name[0], sizeof(var_name), prefix, "cr") : "");
     if (is_tail) {
         LLVMSetTailCall(call_inst, 1);
@@ -1112,10 +1115,12 @@ static void print_operand(const Operand *op, int is_output, SBuf *b) {
         }
         break;
     case OP_ARG:
-        if (op->argidx == -1) {
+        if (op->arg.idx == -1) {
             sbuf_printf(b, "__last_arg__");
+        } else if (op->arg.idx == -2) {
+            sbuf_printf(b, "__last_but_one_arg__");
         } else {
-            sbuf_printf(b, "arg%d", op->argidx);
+            sbuf_printf(b, "arg%d", op->arg.idx);
         }
         break;
     default:

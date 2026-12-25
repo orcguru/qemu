@@ -41,6 +41,11 @@ typedef struct __attribute__((packed)) {
 } ImmInfo;
 
 typedef struct __attribute__((packed)) {
+    int idx;
+    LLVMType op_type;
+} ArgInfo;
+
+typedef struct __attribute__((packed)) {
     OperandKind kind;
     union {
         SlotInfo   slot;
@@ -51,7 +56,7 @@ typedef struct __attribute__((packed)) {
         RelopType  relop;
         AttrSrcInfo attr_info;
         HelperType symbol;
-        int        argidx;
+        ArgInfo    arg;
     };
 } Operand;
 

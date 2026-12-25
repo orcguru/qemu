@@ -381,6 +381,12 @@ LLVMType get_operand_type(const Operand *op) {
         ty = op->vec.op_type;
     } else if (op->kind == OP_ENV) {
         ty = op->env.op_type;
+    } else if (op->kind == OP_IMM) {
+        ty = op->imm.op_type;
+    } else if (op->kind == OP_ARG) {
+        ty = op->arg.op_type;
+    } else {
+        assert(0);
     }
     return ty;
 }
@@ -414,7 +420,7 @@ void update_slot_types(TcgContext *ctx, UnifiedInstr *u) {
         int type_lookup_idx = 0;
         for (int i = first_input_idx; i < u->operand_count; ++i) {
             if (u->operands[i].kind == OP_SLOT || u->operands[i].kind == OP_IMM) {
-                assert(type_lookup_idx < MAX_ADDED_ARGS);
+                assert(type_lookup_idx < MAX_HELPER_PARAM_CNT);
                 if (HELPER_TEMPLATE_ENABLED(h) && helper_template_arg_type[h][type_lookup_idx] != LLVMInvalidType) {
                     set_operand_type(ctx, &u->operands[i], helper_template_arg_type[h][type_lookup_idx]);
                 } else {
@@ -537,12 +543,6 @@ UnifiedInstr *new_instr(TcgContext *ctx, uint8_t opc,
          */
         memcpy(u->operands, ops, (nops * sizeof(Operand)));
         assert(u->operands[0].kind == OP_SYMBOL && u->operands[0].symbol != not_a_helper);
-        if (u->operands[0].symbol == helper_atomic_cmpxchgo_be ||
-            u->operands[0].symbol == helper_atomic_cmpxchgo_le ||
-            u->operands[0].symbol == helper_nonatomic_cmpxchgo) {
-            // Int128 as type of return value is not supported
-            assert(0);
-        }
     }
     u->operand_count = nops - skip_cnt;
     u->prev = NULL;
