@@ -1063,6 +1063,7 @@ void ghash_insert_jmp_dest(uintptr_t jmp_dest)
 
 extern char *aot_log_file;
 extern char exec_name[128];
+extern bool qemu_cf_parallel;
 
 static void gen_tcg_ir(CPUState *cpu)
 {
@@ -1073,6 +1074,9 @@ static void gen_tcg_ir(CPUState *cpu)
 #else
     int cflags = 0xff038201/*cflags: CF_CLUSTER_MASK | CF_PCREL | CF_NOIRQ | CF_NO_GOTO_TB | one-shot TB with 1 insn in it | CF_PARALLEL*/;
 #endif
+    if (!qemu_cf_parallel) {
+        cflags &= ~CF_PARALLEL;
+    }
     unsigned long start_code = get_image_start_code(cpu);
     unsigned long end_code = get_image_end_code(cpu);
     hole_desc_t *hole_ptr = get_image_hole_desc(cpu);

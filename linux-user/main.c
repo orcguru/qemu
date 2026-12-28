@@ -429,6 +429,22 @@ static void handle_arg_one_insn_per_tb(const char *arg)
     opt_one_insn_per_tb = true;
 }
 
+#ifdef AOT_IR
+bool qemu_cf_parallel = true;   /* -cf-parallel; CF_PARALLEL set by default */
+
+static void handle_arg_cf_parallel(const char *arg)
+{
+    if (!strcmp(arg, "on")) {
+        qemu_cf_parallel = true;
+    } else if (!strcmp(arg, "off")) {
+        qemu_cf_parallel = false;
+    } else {
+        fprintf(stderr, "qemu: invalid -cf-parallel value '%s' (use on|off)\n", arg);
+        usage(EXIT_FAILURE);
+    }
+}
+#endif
+
 static void handle_arg_tb_size(const char *arg)
 {
     if (qemu_strtoul(arg, NULL, 0, &opt_tb_size)) {
@@ -536,6 +552,10 @@ static const struct qemu_argument arg_table[] = {
     {"one-insn-per-tb",
                    "QEMU_ONE_INSN_PER_TB",  false, handle_arg_one_insn_per_tb,
      "",           "run with one guest instruction per emulated TB"},
+#ifdef AOT_IR
+    {"cf-parallel", "QEMU_CF_PARALLEL", true, handle_arg_cf_parallel,
+     "on|off",      "control TCG CF_PARALLEL cflag (default on)"},
+#endif
     {"tb-size",    "QEMU_TB_SIZE",     true,  handle_arg_tb_size,
      "size",       "TCG translation block cache size"},
     {"strace",     "QEMU_STRACE",      false, handle_arg_strace,

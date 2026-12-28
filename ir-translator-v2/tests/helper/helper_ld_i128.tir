@@ -90,6 +90,7 @@ add_i64 loc2,rsp,$0xffffffffffffffd0
 mb seq:rr
 qemu_ld_i64 loc0,loc2,un+leq,2
 mov_i64 r8,loc0
+call dump_registers,$0x0,$0,env,$0x0
 mov_i64 loc0,$0x7f
 mov_i64 rdi,loc0
 mov_i64 loc0,$0xe7

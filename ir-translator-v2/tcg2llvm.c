@@ -729,6 +729,7 @@ void translate_ld_with_attr(LLVMBuilderRef builder, StackAlloca *stack, const Un
     do_store(&u->operands[0], val, stack, prefix, false);
 }
 
+// FIXME: should generate one load operation e.g. LDP
 void translate_ld2_with_attr(LLVMBuilderRef builder, StackAlloca *stack, const UnifiedInstr *u, const char *prefix) {
     char var_name[32] = {0};
     assert(u->operands[2].kind == OP_SLOT && u->operands[3].kind == OP_ATTR);
@@ -792,6 +793,7 @@ void translate_st_with_attr(LLVMBuilderRef builder, StackAlloca *stack, const Un
     build_store_with_alignment(builder, val, ptr, alignment_from_attr(u->operands[2].attr_info, u->operands[1].slot.op_type), GUEST_TAG);
 }
 
+// FIXME: should generate one store operation e.g. STP
 void translate_st2_with_attr(LLVMBuilderRef builder, StackAlloca *stack, const UnifiedInstr *u, const char *prefix) {
     char var_name[32] = {0};
     assert(u->operands[2].kind == OP_SLOT && u->operands[3].kind == OP_ATTR);

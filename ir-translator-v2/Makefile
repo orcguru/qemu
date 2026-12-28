@@ -1037,6 +1037,10 @@ test-asm-update: $(TCG_MAPPER)
 # ----------------------------------------------------------------------------
 # Shared AOT staging for suites 4/5. Callers set these shell vars first:
 #   $name $tir $scratch $outdir $fail_rc $link_obj $example $maps_tool
+# $example is the SOURCE path; it is always copied to $scratch/example, the
+# fixed name the qemu invocation and $(HELPER_AOT_PRE)/$(HELPER_AOT_IMAGE) use.
+# This allows a per-case example source (e.g. example.helper_ld_i128) without
+# changing the rest of the pipeline.
 #   $mapper_args $mapper_note (non-empty note => print "tcg_mapper extra flags")
 # Leaves $pre and $log set for the qemu invocation that follows.
 define AOT_STAGE
@@ -1053,7 +1057,7 @@ if ! $$link_obj "$$scratch" > "$$outdir/$$name.link.out" 2> "$$outdir/$$name.lin
 	echo "FAIL: $$tir (native_link_obj.pl - see $$outdir/$$name.link.err)"; \
 	tail -n 20 "$$outdir/$$name.link.err"; exit $$fail_rc; \
 fi; \
-if ! cp -f "$$example" "$$scratch/" 2> "$$outdir/$$name.example.err"; then \
+if ! cp -f "$$example" "$$scratch/example" 2> "$$outdir/$$name.example.err"; then \
 	echo "FAIL: $$tir (could not stage example)"; exit $$fail_rc; \
 fi; \
 pre="$$scratch/$(HELPER_AOT_PRE)"; \
@@ -1079,7 +1083,7 @@ endef
 # Per case, in its OWN scratch dir (this is what makes -j safe):
 #     cp <name>.tir scratch/<name>/ ; tcg_mapper -c scratch/<name>/<name>.tir
 #     native_link_obj.pl scratch/<name>
-#     cp tests/helper/example scratch/<name>/
+#     cp <example source> scratch/<name>/example   (default tests/helper/example)
 #     elf_add_maps .../example.aot.pre -o .../example.aot
 #     stdbuf -o 0 -e 0 qemu-x86_64 -d aot -D .../aot.log \
 #         -plugin <qemu folder>/contrib/plugins/libdump_cpustate.so .../example
@@ -1111,6 +1115,9 @@ endef
 #   HELPER_QEMU_PLUGIN (derived from HELPER_QEMU's own folder; = to disable)
 #   HELPER_QEMU_STDBUF='stdbuf -o 0 -e 0'   HELPER_DISABLE_CORE=1|0
 #   HELPER_QEMU_STRICT=0|1   HELPER_JOBS=min(nproc,8)   ONLY=<substring>
+#   HELPER_EXAMPLE_<case>=<path>  per-case example ELF (staged as "example"):
+#       helper_ld_i128 -> tests/helper/example.helper_ld_i128
+#       helper_st_i128 -> tests/helper/example.helper_st_i128
 # Cases with STDERR:/qemu: expectations run qemu in a subshell with ulimit -c 0
 # (temporary; keeps the rest of the process tree's limit untouched).
 # ----------------------------------------------------------------------------
@@ -1121,6 +1128,14 @@ HELPER_OUT       := $(HELPER_DIR)/out
 HELPER_SCRATCH   := $(HELPER_OUT)/scratch
 
 HELPER_EXAMPLE       ?= $(HELPER_DIR)/example
+
+# Per-case example ELF. For case <name>, define HELPER_EXAMPLE_<name>; it is
+# staged into scratch as "example" (the name qemu runs), so no other part of
+# the pipeline changes. Add more cases here or override on the command line:
+#   make test-helper HELPER_EXAMPLE_helper_foo=tests/helper/example.foo
+# Set HELPER_EXAMPLE_<name>= (empty) to fall back to $(HELPER_EXAMPLE).
+HELPER_EXAMPLE_helper_ld_i128 ?= $(HELPER_DIR)/example.helper_ld_i128
+HELPER_EXAMPLE_helper_st_i128 ?= $(HELPER_DIR)/example.helper_st_i128
 HELPER_LINK_OBJ      ?= ./scripts/native_link_obj.pl
 HELPER_ELF_ADD_MAPS  ?= ./tools/elf_add_maps
 HELPER_QEMU          ?= /home/felix/Build/qemu/qemu-x86_64
@@ -1172,6 +1187,10 @@ HELPER_JOBS ?= $(shell n=$$(nproc 2>/dev/null || echo 4); if [ "$$n" -gt 8 ]; th
 
 HELPER_CASE_NAMES := $(basename $(notdir $(HELPER_CASES)))
 HELPER_CASE_GOALS := $(addprefix helper-case-,$(HELPER_CASE_NAMES))
+# Effective example sources for the selected cases (prereq check), and the
+# active overrides (banner).  Computed from HELPER_CASE_NAMES so ONLY= applies.
+HELPER_EXAMPLE_LIST := $(sort $(foreach n,$(HELPER_CASE_NAMES),	$(if $(strip $(HELPER_EXAMPLE_$(n))),$(HELPER_EXAMPLE_$(n)),$(HELPER_EXAMPLE))))
+HELPER_EXAMPLE_OVERRIDES := $(foreach n,$(HELPER_CASE_NAMES),	$(if $(strip $(HELPER_EXAMPLE_$(n))),$(n)=$(HELPER_EXAMPLE_$(n))))
 
 ifneq ($(strip $(HELPER_CASE_GOALS)),)
 $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
@@ -1235,7 +1254,9 @@ $(HELPER_CASE_GOALS): helper-case-%: $(HELPER_DIR)/%.tir
 		echo "       core dumps disabled for this qemu run (expected-failure case)"; \
 	fi; \
 	outdir="$(HELPER_OUT)"; fail_rc=0; \
-	link_obj="$(HELPER_LINK_OBJ)"; example="$(HELPER_EXAMPLE)"; \
+	link_obj="$(HELPER_LINK_OBJ)"; \
+	example="$(if $(strip $(HELPER_EXAMPLE_$*)),$(HELPER_EXAMPLE_$*),$(HELPER_EXAMPLE))"; \
+	echo "    example: $$example"; \
 	maps_tool="$(HELPER_ELF_ADD_MAPS)"; \
 	mapper_args="$(strip $(HELPER_MAPPER_FLAGS) $(STRESS_EXCEPTION_FLAG))"; \
 	mapper_note="$$mapper_args"; \
@@ -1387,7 +1408,7 @@ test-helper: $(TCG_MAPPER)
 		exit 0; \
 	fi; \
 	missing=""; \
-	for p in "$(HELPER_EXAMPLE)" "$(HELPER_LINK_OBJ)" "$(HELPER_ELF_ADD_MAPS)" "$(HELPER_QEMU)"; do \
+	for p in $(foreach p,$(HELPER_EXAMPLE_LIST),"$(p)") "$(HELPER_LINK_OBJ)" "$(HELPER_ELF_ADD_MAPS)" "$(HELPER_QEMU)"; do \
 		[ -e "$$p" ] || missing="$$missing $$p"; \
 	done; \
 	if [ -n "$(HELPER_QEMU_PLUGIN)" ] && [ ! -e "$(HELPER_QEMU_PLUGIN)" ]; then \
@@ -1395,7 +1416,7 @@ test-helper: $(TCG_MAPPER)
 	fi; \
 	if [ -n "$$missing" ]; then \
 		echo "SKIP: tests/helper - missing prerequisite(s):$$missing"; \
-		echo "      override with HELPER_EXAMPLE= HELPER_LINK_OBJ= HELPER_ELF_ADD_MAPS= HELPER_QEMU= HELPER_QEMU_PLUGIN="; \
+		echo "      override with HELPER_EXAMPLE= HELPER_EXAMPLE_<case>= HELPER_LINK_OBJ= HELPER_ELF_ADD_MAPS= HELPER_QEMU= HELPER_QEMU_PLUGIN="; \
 		exit 0; \
 	fi; \
 	rm -rf "$(HELPER_SCRATCH)"; \
@@ -1420,6 +1441,7 @@ test-helper: $(TCG_MAPPER)
 	echo "==================================================================="; \
 	echo "tests/helper: $(words $(HELPER_CASES)) case(s), TEST_ARCH=$(TEST_ARCH)"; \
 	echo "stderr-scenario cases : $$stderr_cases (STDERR:/qemu: in .exp)"; \
+	echo "example overrides     : $(if $(strip $(HELPER_EXAMPLE_OVERRIDES)),$(strip $(HELPER_EXAMPLE_OVERRIDES)),(none))"; \
 	echo "elf_add_maps          : $(HELPER_ELF_ADD_MAPS)"; \
 	echo "aot image             : $(HELPER_AOT_PRE) -> $(HELPER_AOT_IMAGE)"; \
 	echo "qemu                  : $(HELPER_QEMU)"; \
