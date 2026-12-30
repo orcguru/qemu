@@ -9,22 +9,7 @@
 	.type	Fx0,@function
 Fx0:                                    # @Fx0
 # %bb.0:                                # %entry
-	srli	a1, a7, 56
-	srli	a2, a7, 48
-	srli	a3, a7, 40
-	srli	a4, a7, 32
-	srli	t2, a7, 24
-	srli	t3, a7, 16
-	sb	a4, 4(a6)
-	sb	a3, 5(a6)
-	sb	a2, 6(a6)
-	sb	a1, 7(a6)
-	srli	a1, a7, 8
-	sb	a7, 0(a6)
-	sb	a1, 1(a6)
-	sb	t3, 2(a6)
-	sb	t2, 3(a6)
-	sd	s2, 8(a6)
+	sd	a7, 0(a6)
 	tail	Fx55aa
 .Lfunc_end0:
 	.size	Fx0, .Lfunc_end0-Fx0

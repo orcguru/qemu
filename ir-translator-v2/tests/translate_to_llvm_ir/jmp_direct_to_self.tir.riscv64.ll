@@ -50,7 +50,7 @@ bb_false:                                         ; preds = %entry
   %T6.bool = icmp eq i64 %T6.and_a_b, 0, !tcg.op !10
   br i1 %T6.bool, label %bb_L0, label %bb_false1, !tcg.op !10
 
-bb_L2:                                            ; preds = %bb_L0, %entry
+bb_L2:                                            ; preds = %T26.merge, %entry
 ; ======== TCG [21] add_i64 [rip],rip,0x2 ========
   %T21.rip = load i64, ptr %rip.stack, align 8, !tbaa !0, !tcg.op !11
   %T21.out = add i64 %T21.rip, 2, !tcg.op !11
@@ -74,81 +74,106 @@ bb_L0:                                            ; preds = %bb_false2, %bb_fals
 ; ======== TCG [25] mov_i64 [t3],rdi ========
   %T25.rdi = load i64, ptr %rdi.stack, align 8, !tbaa !0, !tcg.op !15
   store i64 %T25.rdi, ptr %tmp3.stack, align 8, !tbaa !0, !tcg.op !15
-; ======== TCG [26] qemu_st_i64 t0,t3,attr-stg:ATOM_SUBALIGN:UNALIGNED:ZERO:SRC4B,0x2 ========
+; ======== TCG [26] qemu_st_i64 t0,t3,attr-stg:ATOM_IFALIGN:UNALIGNED:ZERO:SRC4B,0x2 ========
   %T26.tmp3 = load i64, ptr %tmp3.stack, align 8, !tbaa !0, !tcg.op !16
   %T26.tmp3.ptr = inttoptr i64 %T26.tmp3 to ptr, !tcg.op !16
   %T26.tmp0 = load i64, ptr %tmp0.stack, align 8, !tbaa !0, !tcg.op !16
   %T26.tmp0.trunc = trunc i64 %T26.tmp0 to i32, !tcg.op !16
-  store i32 %T26.tmp0.trunc, ptr %T26.tmp3.ptr, align 1, !tbaa !17, !tcg.op !16
-; ======== TCG [27] add_i64 [rdi],rdi,t1 ========
-  %T27.rdi = load i64, ptr %rdi.stack, align 8, !tbaa !0, !tcg.op !19
-  %T27.tmp1 = load i64, ptr %tmp1.stack, align 8, !tbaa !0, !tcg.op !19
-  %T27.out = add i64 %T27.rdi, %T27.tmp1, !tcg.op !19
-  store i64 %T27.out, ptr %rdi.stack, align 8, !tbaa !0, !tcg.op !19
-; ======== TCG [28] mov_i64 [rcx],t2 ========
-  %T28.tmp2 = load i64, ptr %tmp2.stack, align 8, !tbaa !0, !tcg.op !20
-  store i64 %T28.tmp2, ptr %rcx.stack, align 8, !tbaa !0, !tcg.op !20
-; ======== TCG [29] br L2 ========
-  br label %bb_L2, !tcg.op !21
+  %T26.tmp3.align_check = and i64 %T26.tmp3, 3, !tcg.op !16
+  %T26.addr_al = icmp eq i64 %T26.tmp3.align_check, 0, !tcg.op !16
+  br i1 %T26.addr_al, label %T26.al, label %T26.unal, !tcg.op !16
 
-bb_L1:                                            ; preds = %bb_L1, %bb_false1
+bb_L1:                                            ; preds = %T9.merge, %bb_false1
 ; ======== TCG [8] mov_i64 [t3],rdi ========
-  %T8.rdi = load i64, ptr %rdi.stack, align 8, !tbaa !0, !tcg.op !22
-  store i64 %T8.rdi, ptr %tmp3.stack, align 8, !tbaa !0, !tcg.op !22
-; ======== TCG [9] qemu_st_i64 t0,t3,attr-stg:ATOM_SUBALIGN:UNALIGNED:ZERO:SRC4B,0x2 ========
-  %T9.tmp3 = load i64, ptr %tmp3.stack, align 8, !tbaa !0, !tcg.op !23
-  %T9.tmp3.ptr = inttoptr i64 %T9.tmp3 to ptr, !tcg.op !23
-  %T9.tmp0 = load i64, ptr %tmp0.stack, align 8, !tbaa !0, !tcg.op !23
-  %T9.tmp0.trunc = trunc i64 %T9.tmp0 to i32, !tcg.op !23
-  store i32 %T9.tmp0.trunc, ptr %T9.tmp3.ptr, align 1, !tbaa !17, !tcg.op !23
-; ======== TCG [10] add_i64 [rdi],rdi,t1 ========
-  %T10.rdi = load i64, ptr %rdi.stack, align 8, !tbaa !0, !tcg.op !24
-  %T10.tmp1 = load i64, ptr %tmp1.stack, align 8, !tbaa !0, !tcg.op !24
-  %T10.out = add i64 %T10.rdi, %T10.tmp1, !tcg.op !24
-  store i64 %T10.out, ptr %rdi.stack, align 8, !tbaa !0, !tcg.op !24
-; ======== TCG [11] mov_i64 [rcx],t2 ========
-  %T11.tmp2 = load i64, ptr %tmp2.stack, align 8, !tbaa !0, !tcg.op !25
-  store i64 %T11.tmp2, ptr %rcx.stack, align 8, !tbaa !0, !tcg.op !25
-; ======== TCG [12] add_i64 [t2],t2,0xffffffffffffffff ========
-  %T12.tmp2 = load i64, ptr %tmp2.stack, align 8, !tbaa !0, !tcg.op !26
-  %T12.out = add i64 %T12.tmp2, -1, !tcg.op !26
-  store i64 %T12.out, ptr %tmp2.stack, align 8, !tbaa !0, !tcg.op !26
-; ======== TCG [13] brcond_i64 t2,0xffff,tstne,L1 ========
-  %T13.tmp2 = load i64, ptr %tmp2.stack, align 8, !tbaa !0, !tcg.op !27
-  %T13.and_a_b = and i64 %T13.tmp2, 65535, !tcg.op !27
-  %T13.bool = icmp ne i64 %T13.and_a_b, 0, !tcg.op !27
-  br i1 %T13.bool, label %bb_L1, label %bb_false2, !tcg.op !27
+  %T8.rdi = load i64, ptr %rdi.stack, align 8, !tbaa !0, !tcg.op !17
+  store i64 %T8.rdi, ptr %tmp3.stack, align 8, !tbaa !0, !tcg.op !17
+; ======== TCG [9] qemu_st_i64 t0,t3,attr-stg:ATOM_IFALIGN:UNALIGNED:ZERO:SRC4B,0x2 ========
+  %T9.tmp3 = load i64, ptr %tmp3.stack, align 8, !tbaa !0, !tcg.op !18
+  %T9.tmp3.ptr = inttoptr i64 %T9.tmp3 to ptr, !tcg.op !18
+  %T9.tmp0 = load i64, ptr %tmp0.stack, align 8, !tbaa !0, !tcg.op !18
+  %T9.tmp0.trunc = trunc i64 %T9.tmp0 to i32, !tcg.op !18
+  %T9.tmp3.align_check = and i64 %T9.tmp3, 3, !tcg.op !18
+  %T9.addr_al = icmp eq i64 %T9.tmp3.align_check, 0, !tcg.op !18
+  br i1 %T9.addr_al, label %T9.al, label %T9.unal, !tcg.op !18
 
-bb_false2:                                        ; preds = %bb_L1
+T9.al:                                            ; preds = %bb_L1
+  store atomic i32 %T9.tmp0.trunc, ptr %T9.tmp3.ptr monotonic, align 4, !tbaa !19, !tcg.op !18
+  br label %T9.merge, !tcg.op !18
+
+T9.unal:                                          ; preds = %bb_L1
+  store i32 %T9.tmp0.trunc, ptr %T9.tmp3.ptr, align 1, !tbaa !19, !tcg.op !18
+  br label %T9.merge, !tcg.op !18
+
+T9.merge:                                         ; preds = %T9.unal, %T9.al
+; ======== TCG [10] add_i64 [rdi],rdi,t1 ========
+  %T10.rdi = load i64, ptr %rdi.stack, align 8, !tbaa !0, !tcg.op !21
+  %T10.tmp1 = load i64, ptr %tmp1.stack, align 8, !tbaa !0, !tcg.op !21
+  %T10.out = add i64 %T10.rdi, %T10.tmp1, !tcg.op !21
+  store i64 %T10.out, ptr %rdi.stack, align 8, !tbaa !0, !tcg.op !21
+; ======== TCG [11] mov_i64 [rcx],t2 ========
+  %T11.tmp2 = load i64, ptr %tmp2.stack, align 8, !tbaa !0, !tcg.op !22
+  store i64 %T11.tmp2, ptr %rcx.stack, align 8, !tbaa !0, !tcg.op !22
+; ======== TCG [12] add_i64 [t2],t2,0xffffffffffffffff ========
+  %T12.tmp2 = load i64, ptr %tmp2.stack, align 8, !tbaa !0, !tcg.op !23
+  %T12.out = add i64 %T12.tmp2, -1, !tcg.op !23
+  store i64 %T12.out, ptr %tmp2.stack, align 8, !tbaa !0, !tcg.op !23
+; ======== TCG [13] brcond_i64 t2,0xffff,tstne,L1 ========
+  %T13.tmp2 = load i64, ptr %tmp2.stack, align 8, !tbaa !0, !tcg.op !24
+  %T13.and_a_b = and i64 %T13.tmp2, 65535, !tcg.op !24
+  %T13.bool = icmp ne i64 %T13.and_a_b, 0, !tcg.op !24
+  br i1 %T13.bool, label %bb_L1, label %bb_false2, !tcg.op !24
+
+bb_false2:                                        ; preds = %T9.merge
 ; ======== TCG [14] brcond_i64 t2,0xffffffffffffffff,tsteq,L0 ========
-  %T14.tmp2 = load i64, ptr %tmp2.stack, align 8, !tbaa !0, !tcg.op !28
-  %T14.and_a_b = and i64 %T14.tmp2, -1, !tcg.op !28
-  %T14.bool = icmp eq i64 %T14.and_a_b, 0, !tcg.op !28
-  br i1 %T14.bool, label %bb_L0, label %bb_false3, !tcg.op !28
+  %T14.tmp2 = load i64, ptr %tmp2.stack, align 8, !tbaa !0, !tcg.op !25
+  %T14.and_a_b = and i64 %T14.tmp2, -1, !tcg.op !25
+  %T14.bool = icmp eq i64 %T14.and_a_b, 0, !tcg.op !25
+  br i1 %T14.bool, label %bb_L0, label %bb_false3, !tcg.op !25
 
 bb_false3:                                        ; preds = %bb_false2
 ; ======== TCG [15] ld_i64 [t4],env:0x88 ========
-  %T15.envptr = getelementptr i8, ptr %env, i64 136, !tcg.op !29
-  %T15.envval = load i64, ptr %T15.envptr, align 8, !tbaa !5, !tcg.op !29
-  store i64 %T15.envval, ptr %tmp4.stack, align 8, !tbaa !0, !tcg.op !29
+  %T15.envptr = getelementptr i8, ptr %env, i64 136, !tcg.op !26
+  %T15.envval = load i64, ptr %T15.envptr, align 8, !tbaa !5, !tcg.op !26
+  store i64 %T15.envval, ptr %tmp4.stack, align 8, !tbaa !0, !tcg.op !26
 ; ======== TCG [16] or_i64 [t4],t4,0x10000 ========
-  %T16.tmp4 = load i64, ptr %tmp4.stack, align 8, !tbaa !0, !tcg.op !30
-  %T16.out = or i64 %T16.tmp4, 65536, !tcg.op !30
-  store i64 %T16.out, ptr %tmp4.stack, align 8, !tbaa !0, !tcg.op !30
+  %T16.tmp4 = load i64, ptr %tmp4.stack, align 8, !tbaa !0, !tcg.op !27
+  %T16.out = or i64 %T16.tmp4, 65536, !tcg.op !27
+  store i64 %T16.out, ptr %tmp4.stack, align 8, !tbaa !0, !tcg.op !27
 ; ======== TCG [17] st_i64 t4,env:0x88 ========
-  %T17.tmp4 = load i64, ptr %tmp4.stack, align 8, !tbaa !0, !tcg.op !31
-  %T17.envptr = getelementptr i8, ptr %env, i64 136, !tcg.op !31
-  store i64 %T17.tmp4, ptr %T17.envptr, align 8, !tbaa !5, !tcg.op !31
+  %T17.tmp4 = load i64, ptr %tmp4.stack, align 8, !tbaa !0, !tcg.op !28
+  %T17.envptr = getelementptr i8, ptr %env, i64 136, !tcg.op !28
+  store i64 %T17.tmp4, ptr %T17.envptr, align 8, !tbaa !5, !tcg.op !28
 ; ======== TCG [18] func_addr t5,0x379,0x0 ========
-  store ptr @Fx379, ptr %tmp5.stack, align 8, !tbaa !0, !tcg.op !32
+  store ptr @Fx379, ptr %tmp5.stack, align 8, !tbaa !0, !tcg.op !29
 ; ======== TCG [19] tail_call_qemuaot t5 VEC_ARGS: ========
-  %T19.loaded_fn = load ptr, ptr %tmp5.stack, align 8, !tcg.op !33
-  %T19.rax.stack = load i64, ptr %rax.stack, align 8, !tbaa !0, !tcg.op !33
-  %T19.rcx.stack = load i64, ptr %rcx.stack, align 8, !tbaa !0, !tcg.op !33
-  %T19.rdi.stack = load i64, ptr %rdi.stack, align 8, !tbaa !0, !tcg.op !33
-  %T19.rip.stack = load i64, ptr %rip.stack, align 8, !tbaa !0, !tcg.op !33
-  tail call qemuaot void %T19.loaded_fn(i64 %T19.rax.stack, i64 %T19.rcx.stack, i64 %rdx, i64 %rbx, i64 %rsp, i64 %rbp, i64 %rsi, i64 %T19.rdi.stack, i64 %r8, i64 %r9, i64 %r10, i64 %r11, i64 %r12, i64 %r13, i64 %r14, i64 %r15, i64 %cc_src, i64 %cc_dst, i32 %cc_op, i64 %T19.rip.stack, <2 x i64> %xmm0, <2 x i64> %ymm0_h, <2 x i64> %xmm1, <2 x i64> %ymm1_h, <2 x i64> %xmm2, <2 x i64> %ymm2_h, <2 x i64> %xmm3, <2 x i64> %ymm3_h, <2 x i64> %xmm4, <2 x i64> %ymm4_h, <2 x i64> %xmm5, <2 x i64> %ymm5_h, <2 x i64> %xmm6, <2 x i64> %ymm6_h, <2 x i64> %xmm7, <2 x i64> %ymm7_h, <2 x i64> %xmm8, <2 x i64> %ymm8_h, <2 x i64> %xmm9, <2 x i64> %ymm9_h, <2 x i64> %xmm10, <2 x i64> %ymm10_h, <2 x i64> %xmm11, <2 x i64> %ymm11_h, <2 x i64> %xmm12, <2 x i64> %ymm12_h, <2 x i64> %xmm13, <2 x i64> %ymm13_h, ptr %cpu), !tcg.op !33
-  ret void, !tcg.op !33
+  %T19.loaded_fn = load ptr, ptr %tmp5.stack, align 8, !tcg.op !30
+  %T19.rax.stack = load i64, ptr %rax.stack, align 8, !tbaa !0, !tcg.op !30
+  %T19.rcx.stack = load i64, ptr %rcx.stack, align 8, !tbaa !0, !tcg.op !30
+  %T19.rdi.stack = load i64, ptr %rdi.stack, align 8, !tbaa !0, !tcg.op !30
+  %T19.rip.stack = load i64, ptr %rip.stack, align 8, !tbaa !0, !tcg.op !30
+  tail call qemuaot void %T19.loaded_fn(i64 %T19.rax.stack, i64 %T19.rcx.stack, i64 %rdx, i64 %rbx, i64 %rsp, i64 %rbp, i64 %rsi, i64 %T19.rdi.stack, i64 %r8, i64 %r9, i64 %r10, i64 %r11, i64 %r12, i64 %r13, i64 %r14, i64 %r15, i64 %cc_src, i64 %cc_dst, i32 %cc_op, i64 %T19.rip.stack, <2 x i64> %xmm0, <2 x i64> %ymm0_h, <2 x i64> %xmm1, <2 x i64> %ymm1_h, <2 x i64> %xmm2, <2 x i64> %ymm2_h, <2 x i64> %xmm3, <2 x i64> %ymm3_h, <2 x i64> %xmm4, <2 x i64> %ymm4_h, <2 x i64> %xmm5, <2 x i64> %ymm5_h, <2 x i64> %xmm6, <2 x i64> %ymm6_h, <2 x i64> %xmm7, <2 x i64> %ymm7_h, <2 x i64> %xmm8, <2 x i64> %ymm8_h, <2 x i64> %xmm9, <2 x i64> %ymm9_h, <2 x i64> %xmm10, <2 x i64> %ymm10_h, <2 x i64> %xmm11, <2 x i64> %ymm11_h, <2 x i64> %xmm12, <2 x i64> %ymm12_h, <2 x i64> %xmm13, <2 x i64> %ymm13_h, ptr %cpu), !tcg.op !30
+  ret void, !tcg.op !30
+
+T26.al:                                           ; preds = %bb_L0
+; ======== TCG [26] qemu_st_i64 t0,t3,attr-stg:ATOM_IFALIGN:UNALIGNED:ZERO:SRC4B,0x2 ========
+  store atomic i32 %T26.tmp0.trunc, ptr %T26.tmp3.ptr monotonic, align 4, !tbaa !19, !tcg.op !16
+  br label %T26.merge, !tcg.op !16
+
+T26.unal:                                         ; preds = %bb_L0
+  store i32 %T26.tmp0.trunc, ptr %T26.tmp3.ptr, align 1, !tbaa !19, !tcg.op !16
+  br label %T26.merge, !tcg.op !16
+
+T26.merge:                                        ; preds = %T26.unal, %T26.al
+; ======== TCG [27] add_i64 [rdi],rdi,t1 ========
+  %T27.rdi = load i64, ptr %rdi.stack, align 8, !tbaa !0, !tcg.op !31
+  %T27.tmp1 = load i64, ptr %tmp1.stack, align 8, !tbaa !0, !tcg.op !31
+  %T27.out = add i64 %T27.rdi, %T27.tmp1, !tcg.op !31
+  store i64 %T27.out, ptr %rdi.stack, align 8, !tbaa !0, !tcg.op !31
+; ======== TCG [28] mov_i64 [rcx],t2 ========
+  %T28.tmp2 = load i64, ptr %tmp2.stack, align 8, !tbaa !0, !tcg.op !32
+  store i64 %T28.tmp2, ptr %rcx.stack, align 8, !tbaa !0, !tcg.op !32
+; ======== TCG [29] br L2 ========
+  br label %bb_L2, !tcg.op !33
 }
 
 ; Function Attrs: nounwind
@@ -173,21 +198,21 @@ attributes #1 = { nounwind "target-features"="+m,+a,+f,+d,+v" }
 !13 = !{!"[23] tail_call_qemuaot t6 VEC_ARGS:"}
 !14 = !{!"[7] set_label L1"}
 !15 = !{!"[25] mov_i64 [t3],rdi"}
-!16 = !{!"[26] qemu_st_i64 t0,t3,attr-stg:ATOM_SUBALIGN:UNALIGNED:ZERO:SRC4B,0x2"}
-!17 = !{!18, !18, i64 0}
-!18 = !{!"GuestMem", !2}
-!19 = !{!"[27] add_i64 [rdi],rdi,t1"}
-!20 = !{!"[28] mov_i64 [rcx],t2"}
-!21 = !{!"[29] br L2"}
-!22 = !{!"[8] mov_i64 [t3],rdi"}
-!23 = !{!"[9] qemu_st_i64 t0,t3,attr-stg:ATOM_SUBALIGN:UNALIGNED:ZERO:SRC4B,0x2"}
-!24 = !{!"[10] add_i64 [rdi],rdi,t1"}
-!25 = !{!"[11] mov_i64 [rcx],t2"}
-!26 = !{!"[12] add_i64 [t2],t2,0xffffffffffffffff"}
-!27 = !{!"[13] brcond_i64 t2,0xffff,tstne,L1"}
-!28 = !{!"[14] brcond_i64 t2,0xffffffffffffffff,tsteq,L0"}
-!29 = !{!"[15] ld_i64 [t4],env:0x88"}
-!30 = !{!"[16] or_i64 [t4],t4,0x10000"}
-!31 = !{!"[17] st_i64 t4,env:0x88"}
-!32 = !{!"[18] func_addr t5,0x379,0x0"}
-!33 = !{!"[19] tail_call_qemuaot t5 VEC_ARGS:"}
+!16 = !{!"[26] qemu_st_i64 t0,t3,attr-stg:ATOM_IFALIGN:UNALIGNED:ZERO:SRC4B,0x2"}
+!17 = !{!"[8] mov_i64 [t3],rdi"}
+!18 = !{!"[9] qemu_st_i64 t0,t3,attr-stg:ATOM_IFALIGN:UNALIGNED:ZERO:SRC4B,0x2"}
+!19 = !{!20, !20, i64 0}
+!20 = !{!"GuestMem", !2}
+!21 = !{!"[10] add_i64 [rdi],rdi,t1"}
+!22 = !{!"[11] mov_i64 [rcx],t2"}
+!23 = !{!"[12] add_i64 [t2],t2,0xffffffffffffffff"}
+!24 = !{!"[13] brcond_i64 t2,0xffff,tstne,L1"}
+!25 = !{!"[14] brcond_i64 t2,0xffffffffffffffff,tsteq,L0"}
+!26 = !{!"[15] ld_i64 [t4],env:0x88"}
+!27 = !{!"[16] or_i64 [t4],t4,0x10000"}
+!28 = !{!"[17] st_i64 t4,env:0x88"}
+!29 = !{!"[18] func_addr t5,0x379,0x0"}
+!30 = !{!"[19] tail_call_qemuaot t5 VEC_ARGS:"}
+!31 = !{!"[27] add_i64 [rdi],rdi,t1"}
+!32 = !{!"[28] mov_i64 [rcx],t2"}
+!33 = !{!"[29] br L2"}

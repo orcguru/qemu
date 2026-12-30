@@ -27,7 +27,7 @@ entry:
 ; ======== TCG [1] qemu_ld_i64 [t1],t0,attr-stg:ATOM_IFALIGN:ALIGN_8:ZERO:SRC8B ========
   %T1.tmp0 = load i64, ptr %tmp0.stack, align 8, !tbaa !7, !tcg.op !13
   %T1.tmp0.ptr = inttoptr i64 %T1.tmp0 to ptr, !tcg.op !13
-  %T1.ld = load i64, ptr %T1.tmp0.ptr, align 8, !tbaa !14, !tcg.op !13
+  %T1.ld = load atomic i64, ptr %T1.tmp0.ptr monotonic, align 8, !tbaa !14, !tcg.op !13
   store i64 %T1.ld, ptr %tmp1.stack, align 8, !tbaa !7, !tcg.op !13
 ; ======== TCG [2] add_i64 [t0],t0,0x8 ========
   %T2.tmp0 = load i64, ptr %tmp0.stack, align 8, !tbaa !7, !tcg.op !16
@@ -36,7 +36,7 @@ entry:
 ; ======== TCG [3] qemu_ld_i64 [t2],t0,attr-stg:ATOM_IFALIGN:ALIGN_8:ZERO:SRC8B ========
   %T3.tmp0 = load i64, ptr %tmp0.stack, align 8, !tbaa !7, !tcg.op !17
   %T3.tmp0.ptr = inttoptr i64 %T3.tmp0 to ptr, !tcg.op !17
-  %T3.ld = load i64, ptr %T3.tmp0.ptr, align 8, !tbaa !14, !tcg.op !17
+  %T3.ld = load atomic i64, ptr %T3.tmp0.ptr monotonic, align 8, !tbaa !14, !tcg.op !17
   store i64 %T3.ld, ptr %tmp2.stack, align 8, !tbaa !7, !tcg.op !17
 ; ======== TCG [4] add_i64 [t0],t0,0x8 ========
   %T4.tmp0 = load i64, ptr %tmp0.stack, align 8, !tbaa !7, !tcg.op !18

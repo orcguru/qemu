@@ -291,6 +291,10 @@ trampoline_helper_fsave:                # @trampoline_helper_fsave
 	.type	Fx0_1,@function
 Fx0_1:                                  # @Fx0_1
 # %bb.0:                                # %entry
+	lui	a1, 3
+	add	a1, s9, a1
+	ld	a1, -856(a1)
+	ld	zero, -16(a1)
 	tail	Fx55aa
 .Lfunc_end2:
 	.size	Fx0_1, .Lfunc_end2-Fx0_1

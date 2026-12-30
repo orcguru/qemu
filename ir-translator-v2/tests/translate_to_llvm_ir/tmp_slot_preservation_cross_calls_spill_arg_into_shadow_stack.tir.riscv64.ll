@@ -61,7 +61,7 @@ entry:
   %T9.tmp10 = load i64, ptr %tmp10.stack, align 8, !tbaa !0, !tcg.op !14
   %T9.tmp10.ptr = inttoptr i64 %T9.tmp10 to ptr, !tcg.op !14
   %T9.tmp0 = load i64, ptr %tmp0.stack, align 8, !tbaa !0, !tcg.op !14
-  store i64 %T9.tmp0, ptr %T9.tmp10.ptr, align 16, !tbaa !15, !tcg.op !14
+  store atomic i64 %T9.tmp0, ptr %T9.tmp10.ptr monotonic, align 16, !tbaa !15, !tcg.op !14
 ; ======== TCG [10] sub_i64 [t10],t9,0x40 ========
   %T10.tmp9 = load i64, ptr %tmp9.stack, align 8, !tbaa !0, !tcg.op !17
   %T10.out = sub i64 %T10.tmp9, 64, !tcg.op !17
@@ -70,7 +70,7 @@ entry:
   %T11.tmp10 = load i64, ptr %tmp10.stack, align 8, !tbaa !0, !tcg.op !18
   %T11.tmp10.ptr = inttoptr i64 %T11.tmp10 to ptr, !tcg.op !18
   %T11.tmp1 = load i64, ptr %tmp1.stack, align 8, !tbaa !0, !tcg.op !18
-  store i64 %T11.tmp1, ptr %T11.tmp10.ptr, align 16, !tbaa !15, !tcg.op !18
+  store atomic i64 %T11.tmp1, ptr %T11.tmp10.ptr monotonic, align 16, !tbaa !15, !tcg.op !18
 ; ======== TCG [12] func_addr t14,0x0,0x2 ========
   store ptr @trampoline_helper_atomic_cmpxchgo_le, ptr %tmp14.stack, align 8, !tbaa !0, !tcg.op !19
 ; ======== TCG [13] func_addr t19,0x0,0x1 ========
@@ -87,7 +87,7 @@ entry:
   %T16.tmp21 = load i64, ptr %tmp21.stack, align 8, !tbaa !0, !tcg.op !23
   %T16.tmp21.ptr = inttoptr i64 %T16.tmp21 to ptr, !tcg.op !23
   %T16.tmp6 = load i64, ptr %tmp6.stack, align 8, !tbaa !0, !tcg.op !23
-  store i64 %T16.tmp6, ptr %T16.tmp21.ptr, align 16, !tbaa !15, !tcg.op !23
+  store atomic i64 %T16.tmp6, ptr %T16.tmp21.ptr monotonic, align 16, !tbaa !15, !tcg.op !23
 ; ======== TCG [17] sub_i64 [t21],t20,0x20 ========
   %T17.tmp20 = load i64, ptr %tmp20.stack, align 8, !tbaa !0, !tcg.op !24
   %T17.out = sub i64 %T17.tmp20, 32, !tcg.op !24
@@ -95,7 +95,7 @@ entry:
 ; ======== TCG [18] qemu_st_i64 0x42,t21,attr-stg:ATOM_IFALIGN:ALIGN_16:ZERO:SRC4B ========
   %T18.tmp21 = load i64, ptr %tmp21.stack, align 8, !tbaa !0, !tcg.op !25
   %T18.tmp21.ptr = inttoptr i64 %T18.tmp21 to ptr, !tcg.op !25
-  store i32 66, ptr %T18.tmp21.ptr, align 16, !tbaa !15, !tcg.op !25
+  store atomic i32 66, ptr %T18.tmp21.ptr monotonic, align 16, !tbaa !15, !tcg.op !25
 ; ======== TCG [19] tail_call_qemuaot t14,env,t2,t3,t4,t5,t19 VEC_ARGS: ========
   %T19.loaded_fn = load ptr, ptr %tmp14.stack, align 8, !tcg.op !26
   %T19.rax.stack = load i64, ptr %rax.stack, align 8, !tbaa !0, !tcg.op !26
@@ -344,7 +344,7 @@ entry:
 ; ======== TCG [50] qemu_ld_i64 [t17],t16,attr-stg:ATOM_IFALIGN:ALIGN_16:ZERO:SRC8B ========
   %T50.tmp16 = load i64, ptr %tmp16.stack, align 8, !tbaa !0, !tcg.op !77
   %T50.tmp16.ptr = inttoptr i64 %T50.tmp16 to ptr, !tcg.op !77
-  %T50.ld = load i64, ptr %T50.tmp16.ptr, align 16, !tbaa !15, !tcg.op !77
+  %T50.ld = load atomic i64, ptr %T50.tmp16.ptr monotonic, align 16, !tbaa !15, !tcg.op !77
   store i64 %T50.ld, ptr %tmp17.stack, align 8, !tbaa !0, !tcg.op !77
 ; ======== TCG [51] sub_i64 [t16],t15,0x20 ========
   %T51.tmp15 = load i64, ptr %tmp15.stack, align 8, !tbaa !0, !tcg.op !78
@@ -353,7 +353,7 @@ entry:
 ; ======== TCG [52] qemu_ld_i64 [t18],t16,attr-stg:ATOM_IFALIGN:ALIGN_16:ZERO:SRC4B ========
   %T52.tmp16 = load i64, ptr %tmp16.stack, align 8, !tbaa !0, !tcg.op !79
   %T52.tmp16.ptr = inttoptr i64 %T52.tmp16 to ptr, !tcg.op !79
-  %T52.ld = load i32, ptr %T52.tmp16.ptr, align 16, !tbaa !15, !tcg.op !79
+  %T52.ld = load atomic i32, ptr %T52.tmp16.ptr monotonic, align 16, !tbaa !15, !tcg.op !79
   %T52.ld.zext = zext i32 %T52.ld to i64, !tcg.op !79
   store i64 %T52.ld.zext, ptr %tmp18.stack, align 8, !tbaa !0, !tcg.op !79
 ; ======== TCG [53] call_default helper_atomic_cmpxchgo_le,[t7],t8,arg0,arg1,arg2,arg3,arg4,t17,t18 ========
@@ -659,7 +659,7 @@ entry:
 ; ======== TCG [4] qemu_ld_i64 [t0],t12,attr-stg:ATOM_IFALIGN:ALIGN_16:ZERO:SRC8B ========
   %T4.tmp12 = load i64, ptr %tmp12.stack, align 8, !tbaa !0, !tcg.op !134
   %T4.tmp12.ptr = inttoptr i64 %T4.tmp12 to ptr, !tcg.op !134
-  %T4.ld = load i64, ptr %T4.tmp12.ptr, align 16, !tbaa !15, !tcg.op !134
+  %T4.ld = load atomic i64, ptr %T4.tmp12.ptr monotonic, align 16, !tbaa !15, !tcg.op !134
   store i64 %T4.ld, ptr %tmp0.stack, align 8, !tbaa !0, !tcg.op !134
 ; ======== TCG [5] sub_i64 [t12],t11,0x40 ========
   %T5.tmp11 = load i64, ptr %tmp11.stack, align 8, !tbaa !0, !tcg.op !135
@@ -668,7 +668,7 @@ entry:
 ; ======== TCG [6] qemu_ld_i64 [t1],t12,attr-stg:ATOM_IFALIGN:ALIGN_16:ZERO:SRC8B ========
   %T6.tmp12 = load i64, ptr %tmp12.stack, align 8, !tbaa !0, !tcg.op !136
   %T6.tmp12.ptr = inttoptr i64 %T6.tmp12 to ptr, !tcg.op !136
-  %T6.ld = load i64, ptr %T6.tmp12.ptr, align 16, !tbaa !15, !tcg.op !136
+  %T6.ld = load atomic i64, ptr %T6.tmp12.ptr monotonic, align 16, !tbaa !15, !tcg.op !136
   store i64 %T6.ld, ptr %tmp1.stack, align 8, !tbaa !0, !tcg.op !136
 ; ======== TCG [7] mov_i64 [rax],t0 ========
   %T7.tmp0 = load i64, ptr %tmp0.stack, align 8, !tbaa !0, !tcg.op !137

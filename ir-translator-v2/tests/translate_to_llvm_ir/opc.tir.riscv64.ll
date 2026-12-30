@@ -1762,8 +1762,8 @@ T109.merge:                                       ; preds = %T109.nz, %T109.z
   store i64 %T216.sext, ptr %tmp2.stack, align 16, !tbaa !0, !tcg.op !221
 ; ======== TCG [217] extu_i32_i64 [t2],t0 ========
   %T217.tmp0 = load i32, ptr %tmp0.stack, align 8, !tbaa !0, !tcg.op !222
-  %T217.sext = zext i32 %T217.tmp0 to i64, !tcg.op !222
-  store i64 %T217.sext, ptr %tmp2.stack, align 16, !tbaa !0, !tcg.op !222
+  %T217.zext = zext i32 %T217.tmp0 to i64, !tcg.op !222
+  store i64 %T217.zext, ptr %tmp2.stack, align 16, !tbaa !0, !tcg.op !222
 ; ======== TCG [218] movcond_i32 [t0],t2,0x0,0x1a,0x26,eq ========
   %T218.tmp2 = load i32, ptr %tmp2.stack, align 16, !tbaa !0, !tcg.op !223
   %T218.bool = icmp eq i32 %T218.tmp2, 0, !tcg.op !223
