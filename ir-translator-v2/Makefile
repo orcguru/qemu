@@ -1142,6 +1142,7 @@ endef
 #       helper_ld_i128 -> tests/helper/example.helper_ld_i128
 #       helper_st_i128 -> tests/helper/example.helper_st_i128
 #       helper_atomic_cmpxchgo_{be,le}[_fail] -> example.helper_atomic_cmpxchgo_{be,le}[_fail]
+#       helper_exit_atomic -> example.helper_exit_atomic
 # Arch-specific case exclusions: HELPER_DISABLE_GLOBS_<arch> is a list of
 # shell-style name globs; matching .tir files are removed from the case list
 # BEFORE ONLY= filtering, so no case goal, per-case example prerequisite,
@@ -1181,6 +1182,7 @@ HELPER_EXAMPLE_helper_atomic_cmpxchgo_be      ?= $(HELPER_DIR)/example.helper_at
 HELPER_EXAMPLE_helper_atomic_cmpxchgo_be_fail ?= $(HELPER_DIR)/example.helper_atomic_cmpxchgo_be_fail
 HELPER_EXAMPLE_helper_atomic_cmpxchgo_le      ?= $(HELPER_DIR)/example.helper_atomic_cmpxchgo_le
 HELPER_EXAMPLE_helper_atomic_cmpxchgo_le_fail ?= $(HELPER_DIR)/example.helper_atomic_cmpxchgo_le_fail
+HELPER_EXAMPLE_helper_exit_atomic ?= $(HELPER_DIR)/example.helper_exit_atomic
 HELPER_LINK_OBJ      ?= ./scripts/native_link_obj.pl
 HELPER_ELF_ADD_MAPS  ?= ./tools/elf_add_maps
 HELPER_QEMU          ?= /home/felix/Build/qemu/qemu-x86_64
