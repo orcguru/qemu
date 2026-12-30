@@ -841,11 +841,26 @@ test-llvm-ir-update: $(TCG_MAPPER)
 # Extra llc flags are per-case: LLC_EXTRA_<casename> ?= ... (or LLC_EXTRA_ALL).
 # Changing a case's flag requires re-recording its golden.
 # ONLY=, TEST_ARCH=, REPEAT=, test-asm-san all work as in suite 2.
+# Arch-specific case exclusions: ASM_DISABLE_GLOBS_<arch> is a list of
+# shell-style name globs (e.g. qemu_ld2_i128*); matching .tir files are
+# removed from the case list BEFORE ONLY= filtering, so they are neither run
+# nor recorded by test-asm-update. Set ASM_DISABLE_GLOBS_riscv64= (or
+# ASM_DISABLE_GLOBS=) on the command line to re-enable them for debugging.
 # ----------------------------------------------------------------------------
 
 ASM_TIR_DIR    := tests/translate_then_gen_asm_snippet
-ASM_TIR_FILES  := $(sort $(wildcard $(ASM_TIR_DIR)/*.tir))
+ASM_ALL_TIR_FILES := $(sort $(wildcard $(ASM_TIR_DIR)/*.tir))
 ASM_TIR_OUTDIR := $(ASM_TIR_DIR)/out/$(TEST_ARCH)
+
+# These i128 load/store snippets are not supported by the riscv64 llc, so on
+# that arch they must not be run (nor get a .riscv64.s golden recorded).
+# `*` -> `%` because make's $(filter) uses % wildcards.
+ASM_DISABLE_GLOBS_riscv64 ?= qemu_ld2_i128* qemu_st2_i128*
+ASM_DISABLE_GLOBS ?= $(ASM_DISABLE_GLOBS_$(TEST_ARCH))
+ASM_DISABLED_TIR_FILES := $(sort $(foreach f,$(ASM_ALL_TIR_FILES),\
+	$(foreach p,$(ASM_DISABLE_GLOBS),\
+		$(if $(filter $(subst *,%,$(p)),$(basename $(notdir $f))),$f))))
+ASM_TIR_FILES := $(filter-out $(ASM_DISABLED_TIR_FILES),$(ASM_ALL_TIR_FILES))
 
 OPT ?= $(LLVM_PATH)/bin/opt
 LLC ?= $(LLVM_PATH)/bin/llc
@@ -904,11 +919,18 @@ endif
 test-asm: $(TCG_MAPPER)
 	@mkdir -p "$(ASM_TIR_OUTDIR)"
 	@if [ -z "$(ASM_TIR_CASES)" ]; then \
-	echo "No .tir case found under $(ASM_TIR_DIR)/"; \
-	exit 0; \
+		echo "No .tir case found under $(ASM_TIR_DIR)/"; \
+		if [ -n "$(strip $(ASM_DISABLED_TIR_FILES))" ]; then \
+			echo "  ($(words $(ASM_DISABLED_TIR_FILES)) case(s) disabled for TEST_ARCH=$(TEST_ARCH): $(notdir $(ASM_DISABLED_TIR_FILES)))"; \
+		fi; \
+		exit 0; \
 	fi
 	@echo "==================================================================="
 	@echo "translate_then_gen_asm_snippet: $(words $(ASM_TIR_CASES)) case(s), TEST_ARCH=$(TEST_ARCH)"
+	@echo "arch-disabled cases   : $(words $(ASM_DISABLED_TIR_FILES)) (globs: $(if $(strip $(ASM_DISABLE_GLOBS)),$(strip $(ASM_DISABLE_GLOBS)),(none)))"
+	@if [ -n "$(strip $(ASM_DISABLED_TIR_FILES))" ]; then \
+		echo "  excluded: $(notdir $(ASM_DISABLED_TIR_FILES))"; \
+	fi
 	@echo "golden file pattern : <name>.tir.$(TEST_ARCH).s"
 	@echo "tools               : $(OPT) | $(LLC)"
 	@echo "==================================================================="
@@ -1000,6 +1022,7 @@ test-asm: $(TCG_MAPPER)
 #   make test-asm-update ONLY=example      # only names containing "example"
 test-asm-update: $(TCG_MAPPER)
 	@mkdir -p "$(ASM_TIR_OUTDIR)"
+	@echo "translate_then_gen_asm_snippet update: $(words $(ASM_TIR_CASES)) case(s), TEST_ARCH=$(TEST_ARCH); disabled: $(words $(ASM_DISABLED_TIR_FILES))"
 	@rc=0; updated=0; failed=0; \
 	for tir in $(ASM_TIR_CASES); do \
 	name=$$(basename "$$tir" .tir); \
