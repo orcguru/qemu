@@ -2980,7 +2980,8 @@ void tcg_dump_ops(TCGContext *s, FILE *f, bool have_prefs)
             void *func = tcg_call_func(op);
 
 #ifdef AOT_IR
-            if (strcmp(info->name, "ld_i128") == 0 ||
+            if (strcmp(info->name, "exit_atomic") == 0 ||
+                strcmp(info->name, "ld_i128") == 0 ||
                 strcmp(info->name, "st_i128") == 0 ||
                 strncmp(info->name, "atomic_", 7) == 0) {
                 ghash_insert_jmp_dest(image_start_code_addr + aot_ir_last_insn);
