@@ -32,7 +32,7 @@ entry:
   %T3.tmp3 = load i64, ptr %tmp3.stack, align 8, !tbaa !0, !tcg.op !8
   %T3.tmp3.ptr = inttoptr i64 %T3.tmp3 to ptr, !tcg.op !8
   %T3.tmp0 = load i64, ptr %tmp0.stack, align 8, !tbaa !0, !tcg.op !8
-  store i64 %T3.tmp0, ptr %T3.tmp3.ptr, align 16, !tbaa !9, !tcg.op !8
+  store atomic i64 %T3.tmp0, ptr %T3.tmp3.ptr monotonic, align 16, !tbaa !9, !tcg.op !8
 ; ======== TCG [4] func_addr t7,0x0,0x2 ========
   store ptr @trampoline_helper_fsave, ptr %tmp7.stack, align 8, !tbaa !0, !tcg.op !11
 ; ======== TCG [5] func_addr t8,0x0,0x1 ========
@@ -526,7 +526,7 @@ entry:
 ; ======== TCG [2] qemu_ld_i64 [t0],t5,attr-stg:ATOM_IFALIGN:ALIGN_16:ZERO:SRC8B ========
   %T2.tmp5 = load i64, ptr %tmp5.stack, align 8, !tbaa !0, !tcg.op !114
   %T2.tmp5.ptr = inttoptr i64 %T2.tmp5 to ptr, !tcg.op !114
-  %T2.ld = load i64, ptr %T2.tmp5.ptr, align 16, !tbaa !9, !tcg.op !114
+  %T2.ld = load atomic i64, ptr %T2.tmp5.ptr monotonic, align 16, !tbaa !9, !tcg.op !114
   store i64 %T2.ld, ptr %tmp0.stack, align 8, !tbaa !0, !tcg.op !114
 ; ======== TCG [3] mov_i64 [t1],t0 ========
   %T3.tmp0 = load i64, ptr %tmp0.stack, align 8, !tbaa !0, !tcg.op !115

@@ -75,11 +75,23 @@ static LLVMType storage_size_to_type(SrcSizeType sz) {
     case SRC2B: return LLVMInt16;
     case SRC4B: return LLVMInt32;
     case SRC8B: return LLVMInt64;
-    default:    return LLVMInvalidType;
+    case SRC16B: return 16;
+    default: assert(0); return LLVMInvalidType;
     }
 }
 
-int alignment_from_attr(AttrSrcInfo attr, LLVMType mem_type) {
+unsigned storage_size_in_bytes(SrcSizeType sz) {
+    switch (sz) {
+    case SRC1B: return 1;
+    case SRC2B: return 2;
+    case SRC4B: return 4;
+    case SRC8B: return 8;
+    case SRC16B: return 16;
+    default: assert(0); return 0;
+    }
+}
+
+unsigned alignment_from_attr(AttrSrcInfo attr, LLVMType mem_type) {
     assert(attr.subt == SUB_ATTR_STORAGE);
     switch (attr.p.storage.alignment) {
     case UNALIGNED: return 1;

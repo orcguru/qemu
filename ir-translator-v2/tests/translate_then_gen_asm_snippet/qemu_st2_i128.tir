@@ -20,5 +20,5 @@ EXTERNAL:$0x0:
 mov_i64 loc1,rax
 mov_i64 loc2,rcx
 mov_i64 loc3,rdx
-qemu_st2_i128 loc2,loc3,loc1,noat+un+leq,2
+qemu_st2_i128 loc2,loc3,loc1,noat+al16+leo,2
 jmp_direct $0x55aa

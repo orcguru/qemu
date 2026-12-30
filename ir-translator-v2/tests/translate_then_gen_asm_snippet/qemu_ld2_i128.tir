@@ -18,7 +18,7 @@ XMM_t0:$0xb60
 
 EXTERNAL:$0x0:
 mov_i64 loc1,rax
-qemu_ld2_i128 loc0,loc4,loc1,noat+un+leq,2
+qemu_ld2_i128 loc0,loc4,loc1,noat+al16+leo,2
 mov_i64 rax,loc0
 mov_i64 rdx,loc4
 jmp_direct $0x55aa

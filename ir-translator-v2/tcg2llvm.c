@@ -528,7 +528,7 @@ void translate_sext(LLVMBuilderRef builder, StackAlloca *stack, const UnifiedIns
 void translate_zext(LLVMBuilderRef builder, StackAlloca *stack, const UnifiedInstr *u, const char *prefix) {
     char var_name[32] = {0};
     LLVMType tcg_ty = get_operand_type(&u->operands[0]);
-    do_store(&u->operands[0], LLVMBuildZExt(builder, get_input_val_for_operand(&u->operands[1], stack, prefix), get_llvm_type(tcg_ty), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "sext")), stack, prefix, false);
+    do_store(&u->operands[0], LLVMBuildZExt(builder, get_input_val_for_operand(&u->operands[1], stack, prefix), get_llvm_type(tcg_ty), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "zext")), stack, prefix, false);
 }
 
 void translate_movcond(LLVMBuilderRef builder, StackAlloca *stack, const UnifiedInstr *u, const char *prefix) {
@@ -705,17 +705,184 @@ void translate_ld(LLVMBuilderRef builder, StackAlloca *stack, const UnifiedInstr
     do_store(&u->operands[0], in, stack, prefix, false);
 }
 
-void translate_ld_with_attr(LLVMBuilderRef builder, StackAlloca *stack, const UnifiedInstr *u, const char *prefix) {
+void translate_ldst_with_attr(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca *stack, const UnifiedInstr *u, const char *prefix) {
     char var_name[32] = {0};
+    bool is_store = (u->opc == qemu_st_i32 || u->opc == qemu_st_i64);
     assert(u->operands[1].kind == OP_SLOT && u->operands[2].kind == OP_ATTR);
     Operand op_addr = u->operands[1];
     assert(op_addr.slot.type == SUB_SLOT_XREG || op_addr.slot.type == SUB_SLOT_TMP);
     // Dirty hack to set address size
     op_addr.slot.op_type = LLVMInt64;
     assert(op_addr.slot.op_type <= (op_addr.slot.type == SUB_SLOT_TMP ? stack->tmp.tcg_ty[op_addr.slot.idx] : stack->xreg.tcg_ty[op_addr.slot.idx]));
+    LLVMTypeRef ty_addr = get_llvm_type(LLVMInt64);
+    LLVMTypeRef ty_val = get_llvm_type(u->operands[1].slot.op_type);
     LLVMValueRef addr = get_input_val_for_operand(&op_addr, stack, prefix);
-    LLVMValueRef ptr = LLVMBuildIntToPtr(builder, addr, LLVMPointerType(get_llvm_type(u->operands[1].slot.op_type), 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "ptr"));
-    LLVMValueRef val = build_load_with_alignment(builder, get_llvm_type(u->operands[1].slot.op_type), ptr, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld"), alignment_from_attr(u->operands[2].attr_info, u->operands[1].slot.op_type), GUEST_TAG);
+    LLVMValueRef ptr = LLVMBuildIntToPtr(builder, addr, LLVMPointerType(ty_val, 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "ptr"));
+    LLVMValueRef val = NULL;
+    if (is_store) {
+        val = get_input_val_for_operand(&u->operands[0], stack, prefix);
+        LLVMType src_ty = get_operand_type(&u->operands[0]);
+        if (u->operands[1].slot.op_type < src_ty) {
+            val = shrink_llvm_value(val, src_ty, u->operands[1].slot.op_type);
+        } else if (u->operands[1].slot.op_type > src_ty) {
+            if (u->operands[2].attr_info.p.storage.ext == SIGN) {
+                val = LLVMBuildSExt(builder, val, get_llvm_type(u->operands[1].slot.op_type), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "sext"));
+            } else {
+                val = LLVMBuildZExt(builder, val, get_llvm_type(u->operands[1].slot.op_type), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "zext"));
+            }
+        }
+    }
+    unsigned align = alignment_from_attr(u->operands[2].attr_info, u->operands[1].slot.op_type);
+    unsigned size = storage_size_in_bytes(u->operands[2].attr_info.p.storage.size);
+    if (u->operands[2].attr_info.p.storage.atomic == ATOM_NONE) {
+        // Explicitly this is not an atomic operation
+        if (!is_store) {
+            val = build_load_with_alignment(builder, ty_val, ptr, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld"), align, GUEST_TAG);
+        } else {
+            build_store_with_alignment(builder, val, ptr, align, GUEST_TAG);
+        }
+    } else if (u->operands[2].attr_info.p.storage.atomic == ATOM_IFALIGN) {
+        if (align >= size) {
+            if (!is_store) {
+                val = build_load_with_alignment(builder, ty_val, ptr, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld"), align, GUEST_TAG);
+                LLVMSetOrdering(val, LLVMAtomicOrderingMonotonic);
+            } else {
+                LLVMValueRef st = build_store_with_alignment(builder, val, ptr, align, GUEST_TAG);
+                LLVMSetOrdering(st, LLVMAtomicOrderingMonotonic);
+            }
+        } else {
+            // Need runtime logic to decide the address is aligned or not
+            LLVMValueRef addr_align_check = LLVMBuildAnd(builder, addr, LLVMConstInt(ty_addr, (size - 1), 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "align_check"));
+            LLVMValueRef b = LLVMBuildICmp(builder, LLVMIntEQ, addr_align_check, LLVMConstInt(ty_addr, 0, 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "addr_al"));
+            LLVMBasicBlockRef bb_addr_al = LLVMAppendBasicBlock(F, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "al"));
+            LLVMBasicBlockRef bb_addr_unal = LLVMAppendBasicBlock(F, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "unal"));
+            LLVMBasicBlockRef bb_addr_merge = LLVMAppendBasicBlock(F, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "merge"));
+            LLVMBuildCondBr(builder, b, bb_addr_al, bb_addr_unal);
+
+            // Atomic path
+            LLVMPositionBuilderAtEnd(builder, bb_addr_al);
+            LLVMValueRef val_atomic = NULL;
+            if (!is_store) {
+                val_atomic = build_load_with_alignment(builder, ty_val, ptr, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld"), size, GUEST_TAG);
+                LLVMSetOrdering(val_atomic, LLVMAtomicOrderingMonotonic);
+            } else {
+                LLVMValueRef st = build_store_with_alignment(builder, val, ptr, size, GUEST_TAG);
+                LLVMSetOrdering(st, LLVMAtomicOrderingMonotonic);
+            }
+            LLVMBuildBr(builder, bb_addr_merge);
+
+            // None-atomic path
+            LLVMPositionBuilderAtEnd(builder, bb_addr_unal);
+            LLVMValueRef val_unatomic = NULL;
+            if (!is_store) {
+                val_unatomic = build_load_with_alignment(builder, ty_val, ptr, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld"), 1, GUEST_TAG);
+            } else {
+                build_store_with_alignment(builder, val, ptr, 1, GUEST_TAG);
+            }
+            LLVMBuildBr(builder, bb_addr_merge);
+
+            // Merge results
+            LLVMPositionBuilderAtEnd(builder, bb_addr_merge);
+            if (!is_store) {
+                LLVMValueRef phi = LLVMBuildPhi(builder, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "phi"));
+                LLVMValueRef phi_incoming_values[] = {val_atomic, val_unatomic};
+                LLVMBasicBlockRef phi_incoming_blocks[] = {bb_addr_al, bb_addr_unal};
+                LLVMAddIncoming(phi, phi_incoming_values, phi_incoming_blocks, 2);
+                val = phi;
+            }
+        }
+    } else if (u->operands[2].attr_info.p.storage.atomic == ATOM_IFALIGN_PAIR) {
+        assert(size > 1);
+        LLVMTypeRef ty_half_val = LLVMIntType(LLVMGetIntTypeWidth(ty_val) / 2);
+        unsigned half_size = size / 2;
+        LLVMValueRef ptr_half_0 = LLVMBuildIntToPtr(builder, addr, LLVMPointerType(ty_half_val, 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "ptr_half_0"));
+        LLVMValueRef addr_half_1 = LLVMBuildAdd(builder, addr, LLVMConstInt(ty_addr, half_size, 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "addr_half_1_val"));
+        LLVMValueRef ptr_half_1 = LLVMBuildIntToPtr(builder, addr_half_1, LLVMPointerType(ty_half_val, 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "ptr_half_1"));
+        if (align >= half_size) {
+            if (!is_store) {
+                LLVMValueRef lo = build_load_with_alignment(builder, ty_half_val, ptr_half_0, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld_lo"), align, GUEST_TAG);
+                LLVMSetOrdering(lo, LLVMAtomicOrderingMonotonic);
+                LLVMValueRef hi = build_load_with_alignment(builder, ty_half_val, ptr_half_1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld_hi"), half_size, GUEST_TAG);
+                LLVMSetOrdering(hi, LLVMAtomicOrderingMonotonic);
+
+                LLVMValueRef lo_zext = LLVMBuildZExt(builder, lo, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "lo_zext"));
+                LLVMValueRef hi_zext = LLVMBuildZExt(builder, hi, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "hi_zext"));
+                LLVMValueRef sh = LLVMConstInt(ty_val, (half_size * 8), 0);
+                LLVMValueRef hi_shift = LLVMBuildShl(builder, hi_zext, sh, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "hi_shift"));
+                val = LLVMBuildOr(builder, lo_zext, hi_shift, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val"));
+            } else {
+                LLVMValueRef lo = LLVMBuildTrunc(builder, val, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "lo"));
+                LLVMValueRef sh = LLVMConstInt(ty_val, (half_size * 8), 0);
+                LLVMValueRef sh_val = LLVMBuildLShr(builder, val, sh, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "sh"));
+                LLVMValueRef hi = LLVMBuildTrunc(builder, sh_val, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "hi"));
+
+                LLVMValueRef st_lo = build_store_with_alignment(builder, lo, ptr_half_0, align, GUEST_TAG);
+                LLVMSetOrdering(st_lo, LLVMAtomicOrderingMonotonic);
+                LLVMValueRef st_hi = build_store_with_alignment(builder, hi, ptr_half_1, half_size, GUEST_TAG);
+                LLVMSetOrdering(st_hi, LLVMAtomicOrderingMonotonic);
+            }
+        } else {
+            // Need runtime logic to decide the address is aligned(to half) or not
+            LLVMValueRef addr_align_check = LLVMBuildAnd(builder, addr, LLVMConstInt(ty_addr, (half_size - 1), 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "align_check"));
+            LLVMValueRef b = LLVMBuildICmp(builder, LLVMIntEQ, addr_align_check, LLVMConstInt(ty_addr, 0, 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "addr_al"));
+            LLVMBasicBlockRef bb_addr_al = LLVMAppendBasicBlock(F, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "al"));
+            LLVMBasicBlockRef bb_addr_unal = LLVMAppendBasicBlock(F, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "unal"));
+            LLVMBasicBlockRef bb_addr_merge = LLVMAppendBasicBlock(F, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "merge"));
+            LLVMBuildCondBr(builder, b, bb_addr_al, bb_addr_unal);
+
+            // Atomic path
+            LLVMPositionBuilderAtEnd(builder, bb_addr_al);
+            LLVMValueRef val_atomic = NULL;
+            if (!is_store) {
+                LLVMValueRef lo = build_load_with_alignment(builder, ty_half_val, ptr_half_0, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld_lo"), half_size, GUEST_TAG);
+                LLVMSetOrdering(lo, LLVMAtomicOrderingMonotonic);
+                LLVMValueRef hi = build_load_with_alignment(builder, ty_half_val, ptr_half_1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld_hi"), half_size, GUEST_TAG);
+                LLVMSetOrdering(hi, LLVMAtomicOrderingMonotonic);
+
+                LLVMValueRef lo_zext = LLVMBuildZExt(builder, lo, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "lo_zext"));
+                LLVMValueRef hi_zext = LLVMBuildZExt(builder, hi, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "hi_zext"));
+                LLVMValueRef sh = LLVMConstInt(ty_val, (half_size * 8), 0);
+                LLVMValueRef hi_shift = LLVMBuildShl(builder, hi_zext, sh, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "hi_shift"));
+                val_atomic = LLVMBuildOr(builder, lo_zext, hi_shift, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val"));
+            } else {
+                LLVMValueRef lo = LLVMBuildTrunc(builder, val, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "lo"));
+                LLVMValueRef sh = LLVMConstInt(ty_val, (half_size * 8), 0);
+                LLVMValueRef sh_val = LLVMBuildLShr(builder, val, sh, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "sh"));
+                LLVMValueRef hi = LLVMBuildTrunc(builder, sh_val, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "hi"));
+
+                LLVMValueRef st_lo = build_store_with_alignment(builder, lo, ptr_half_0, half_size, GUEST_TAG);
+                LLVMSetOrdering(st_lo, LLVMAtomicOrderingMonotonic);
+                LLVMValueRef st_hi = build_store_with_alignment(builder, hi, ptr_half_1, half_size, GUEST_TAG);
+                LLVMSetOrdering(st_hi, LLVMAtomicOrderingMonotonic);
+            }
+            LLVMBuildBr(builder, bb_addr_merge);
+
+            // None-atomic path
+            LLVMPositionBuilderAtEnd(builder, bb_addr_unal);
+            LLVMValueRef val_unatomic = NULL;
+            if (!is_store) {
+                val_unatomic = build_load_with_alignment(builder, ty_val, ptr, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld"), 1, GUEST_TAG);
+            } else {
+                build_store_with_alignment(builder, val, ptr, 1, GUEST_TAG);
+            }
+            LLVMBuildBr(builder, bb_addr_merge);
+
+            // Merge results
+            LLVMPositionBuilderAtEnd(builder, bb_addr_merge);
+            if (!is_store) {
+                LLVMValueRef phi = LLVMBuildPhi(builder, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "phi"));
+                LLVMValueRef phi_incoming_values[] = {val_atomic, val_unatomic};
+                LLVMBasicBlockRef phi_incoming_blocks[] = {bb_addr_al, bb_addr_unal};
+                LLVMAddIncoming(phi, phi_incoming_values, phi_incoming_blocks, 2);
+                val = phi;
+            }
+        }
+    } else {
+        assert(0);
+    }
+    if (is_store) {
+        return;
+    }
     if (u->operands[1].slot.op_type < get_operand_type(&u->operands[0])) {
         if (u->operands[2].attr_info.p.storage.ext == SIGN) {
             val = LLVMBuildSExt(builder, val, get_llvm_type(get_operand_type(&u->operands[0])), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "sext"));
@@ -729,23 +896,239 @@ void translate_ld_with_attr(LLVMBuilderRef builder, StackAlloca *stack, const Un
     do_store(&u->operands[0], val, stack, prefix, false);
 }
 
-// FIXME: should generate one load operation e.g. LDP
-void translate_ld2_with_attr(LLVMBuilderRef builder, StackAlloca *stack, const UnifiedInstr *u, const char *prefix) {
+static LLVMValueRef gen_asm_ldp(LLVMBuilderRef builder, LLVMValueRef addr_ptr, const char *prefix) {
     char var_name[32] = {0};
+    LLVMTypeRef I64 = get_llvm_type(LLVMInt64);
+    LLVMTypeRef Ptr = LLVMPointerType(LLVMInt128Type(), 0);
+    LLVMTypeRef PairElems[2] = {I64, I64};
+    LLVMTypeRef PairTy = LLVMStructType(PairElems, 2, 0);
+    LLVMTypeRef AsmFnTy = LLVMFunctionType(PairTy, &Ptr, 1, 0);
+
+    /* LLVM inline asm uses $0/$1/$2; "=r,=r,r" → two i64 outputs, ptr input. */
+    static const char Asm[] = "ldp $0, $1, [$2]";
+    static const char Cons[] = "=r,=r,r,~{memory}";
+    LLVMValueRef AsmVal = LLVMGetInlineAsm(
+        AsmFnTy, Asm, strlen(Asm), Cons, strlen(Cons),
+        /*HasSideEffects=*/1, /*IsAlignStack=*/0,
+        LLVMInlineAsmDialectATT, /*CanThrow=*/0);
+
+    return LLVMBuildCall2(builder, AsmFnTy, AsmVal, &addr_ptr, 1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ldp"));
+}
+
+// Arch with TCG_TARGET_HAS_qemu_ldst_i128 && TCG_TARGET_REG_BITS == 64 could gen_ldst2
+// Chech with TCG_TARGET_HAS_qemu_ldst_i128 for details
+void translate_ldst2_with_attr(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca *stack, const UnifiedInstr *u, const char *prefix) {
+    char var_name[32] = {0};
+    bool is_store = (u->opc == qemu_st2_i128);
     assert(u->operands[2].kind == OP_SLOT && u->operands[3].kind == OP_ATTR);
     Operand op_addr = u->operands[2];
     assert(op_addr.slot.type == SUB_SLOT_XREG || op_addr.slot.type == SUB_SLOT_TMP);
     // Dirty hack to set address size
     op_addr.slot.op_type = LLVMInt64;
     assert(op_addr.slot.op_type <= (op_addr.slot.type == SUB_SLOT_TMP ? stack->tmp.tcg_ty[op_addr.slot.idx] : stack->xreg.tcg_ty[op_addr.slot.idx]));
+    LLVMTypeRef ty_addr = get_llvm_type(LLVMInt64);
+    LLVMTypeRef ty_val = LLVMInt128Type();
+    LLVMTypeRef ty_half_val = LLVMIntType(LLVMGetIntTypeWidth(ty_val) / 2);
     LLVMValueRef addr = get_input_val_for_operand(&op_addr, stack, prefix);
-    LLVMValueRef ptr = LLVMBuildIntToPtr(builder, addr, LLVMPointerType(get_llvm_type(LLVMInt64), 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "ptr"));
-    LLVMValueRef val = build_load_with_alignment(builder, get_llvm_type(LLVMInt64), ptr, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld"), alignment_from_attr(u->operands[3].attr_info, LLVMVector2xi64), GUEST_TAG);
-    do_store(&u->operands[0], val, stack, prefix, false);
-    LLVMValueRef addr2 = LLVMBuildAdd(builder, addr, LLVMConstInt(get_llvm_type(LLVMInt64), 8, 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "addr_high_val"));
-    ptr = LLVMBuildIntToPtr(builder, addr2, LLVMPointerType(get_llvm_type(LLVMInt64), 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr2), "ptr"));
-    val = build_load_with_alignment(builder, get_llvm_type(LLVMInt64), ptr, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld"), 8, GUEST_TAG);
-    do_store(&u->operands[1], val, stack, prefix, false);
+    LLVMValueRef addr_ptr = LLVMBuildIntToPtr(builder, addr, LLVMPointerType(ty_val, 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "ptr"));
+    LLVMValueRef val_lo = NULL;
+    LLVMValueRef val_hi = NULL;
+    if (is_store) {
+        val_lo = get_input_val_for_operand(&u->operands[0], stack, prefix);
+        LLVMType src_lo_ty = get_operand_type(&u->operands[0]);
+        if (u->operands[2].slot.op_type < src_lo_ty) {
+            val_lo = shrink_llvm_value(val_lo, src_lo_ty, u->operands[2].slot.op_type);
+        } else if (u->operands[2].slot.op_type > src_lo_ty) {
+            val_lo = LLVMBuildZExt(builder, val_lo, get_llvm_type(u->operands[2].slot.op_type), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "lo_zext"));
+        }
+        val_hi = get_input_val_for_operand(&u->operands[1], stack, prefix);
+        LLVMType src_hi_ty = get_operand_type(&u->operands[1]);
+        if (u->operands[2].slot.op_type < src_hi_ty) {
+            val_hi = shrink_llvm_value(val_hi, src_hi_ty, u->operands[2].slot.op_type);
+        } else if (u->operands[2].slot.op_type > src_hi_ty) {
+            val_hi = LLVMBuildZExt(builder, val_hi, get_llvm_type(u->operands[2].slot.op_type), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "lo_zext"));
+        }
+    }
+    unsigned align = alignment_from_attr(u->operands[3].attr_info, LLVMVector2xi64);
+    unsigned size = storage_size_in_bytes(u->operands[3].attr_info.p.storage.size);
+    unsigned half_size = size / 2;
+    if (u->operands[3].attr_info.p.storage.atomic == ATOM_NONE) {
+        if (!is_store) {
+            LLVMValueRef val = build_load_with_alignment(builder, ty_val, addr_ptr, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld"), align, GUEST_TAG);
+            val_lo = LLVMBuildTrunc(builder, val, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "lo"));
+            LLVMValueRef sh = LLVMConstInt(ty_val, (half_size * 8), 0);
+            LLVMValueRef sh_val = LLVMBuildLShr(builder, val, sh, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "sh"));
+            LLVMValueRef val_hi = LLVMBuildTrunc(builder, sh_val, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "hi"));
+            do_store(&u->operands[0], val_lo, stack, prefix, false);
+            do_store(&u->operands[1], val_hi, stack, prefix, false);
+        } else {
+            LLVMValueRef lo = LLVMBuildZExt(builder, val_lo, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val_lo"));
+            LLVMValueRef hi = LLVMBuildZExt(builder, val_hi, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val_hi"));
+            LLVMValueRef sh = LLVMConstInt(ty_val, (half_size * 8), 0);
+            LLVMValueRef hi_shift = LLVMBuildShl(builder, hi, sh, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "hi_shift"));
+            LLVMValueRef val = LLVMBuildOr(builder, lo, hi_shift, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val"));
+            build_store_with_alignment(builder, val, addr_ptr, align, GUEST_TAG);
+        }
+    } else if (u->operands[3].attr_info.p.storage.atomic == ATOM_IFALIGN) {
+        if (align == 16) {
+            if (!is_store) {
+                LLVMValueRef R = gen_asm_ldp(builder, addr_ptr, prefix);
+                LLVMValueRef ldp_lo = LLVMBuildExtractValue(builder, R, 0, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ldp_lo"));
+                LLVMValueRef ldp_hi = LLVMBuildExtractValue(builder, R, 1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ldp_hi"));
+                do_store(&u->operands[0], ldp_lo, stack, prefix, false);
+                do_store(&u->operands[1], ldp_hi, stack, prefix, false);
+            } else {
+                LLVMValueRef lo = LLVMBuildZExt(builder, val_lo, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val_lo"));
+                LLVMValueRef hi = LLVMBuildZExt(builder, val_hi, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val_hi"));
+                LLVMValueRef sh = LLVMConstInt(ty_val, (half_size * 8), 0);
+                LLVMValueRef hi_shift = LLVMBuildShl(builder, hi, sh, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "hi_shift"));
+                LLVMValueRef val = LLVMBuildOr(builder, lo, hi_shift, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val"));
+                LLVMValueRef st = build_store_with_alignment(builder, val, addr_ptr, align, GUEST_TAG);
+                LLVMSetOrdering(st, LLVMAtomicOrderingMonotonic);
+            }
+        } else {
+            // Need runtime logic to decide the address is aligned or not
+            LLVMValueRef addr_align_check = LLVMBuildAnd(builder, addr, LLVMConstInt(ty_addr, (size - 1), 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "align_check"));
+            LLVMValueRef b = LLVMBuildICmp(builder, LLVMIntEQ, addr_align_check, LLVMConstInt(ty_addr, 0, 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "addr_al16"));
+            LLVMBasicBlockRef bb_addr_al16 = LLVMAppendBasicBlock(F, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "al16"));
+            LLVMBasicBlockRef bb_addr_unal = LLVMAppendBasicBlock(F, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "unal"));
+            LLVMBasicBlockRef bb_addr_merge = LLVMAppendBasicBlock(F, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "merge"));
+            LLVMBuildCondBr(builder, b, bb_addr_al16, bb_addr_unal);
+
+            // Atomic path
+            LLVMPositionBuilderAtEnd(builder, bb_addr_al16);
+            LLVMValueRef ldp_lo = NULL;
+            LLVMValueRef ldp_hi = NULL;
+            if (!is_store) {
+                LLVMValueRef R = gen_asm_ldp(builder, addr_ptr, prefix);
+                ldp_lo = LLVMBuildExtractValue(builder, R, 0, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ldp_lo"));
+                ldp_hi = LLVMBuildExtractValue(builder, R, 1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ldp_hi"));
+            } else {
+                LLVMValueRef lo = LLVMBuildZExt(builder, val_lo, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val_lo"));
+                LLVMValueRef hi = LLVMBuildZExt(builder, val_hi, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val_hi"));
+                LLVMValueRef sh = LLVMConstInt(ty_val, (half_size * 8), 0);
+                LLVMValueRef hi_shift = LLVMBuildShl(builder, hi, sh, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "hi_shift"));
+                LLVMValueRef val = LLVMBuildOr(builder, lo, hi_shift, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val"));
+                LLVMValueRef st = build_store_with_alignment(builder, val, addr_ptr, size, GUEST_TAG);
+                LLVMSetOrdering(st, LLVMAtomicOrderingMonotonic);
+            }
+            LLVMBuildBr(builder, bb_addr_merge);
+
+            // None-atomic path
+            LLVMPositionBuilderAtEnd(builder, bb_addr_unal);
+            LLVMValueRef load_lo = NULL;
+            LLVMValueRef load_hi = NULL;
+            if (!is_store) {
+                LLVMValueRef val = build_load_with_alignment(builder, LLVMInt128Type(), addr_ptr, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld"), align, GUEST_TAG);
+                load_lo = LLVMBuildTrunc(builder, val, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "lo"));
+                LLVMValueRef sh = LLVMConstInt(ty_val, (half_size * 8), 0);
+                LLVMValueRef sh_val = LLVMBuildLShr(builder, val, sh, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "sh"));
+                load_hi = LLVMBuildTrunc(builder, sh_val, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "hi"));
+            } else {
+                LLVMValueRef lo = LLVMBuildZExt(builder, val_lo, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val_lo"));
+                LLVMValueRef hi = LLVMBuildZExt(builder, val_hi, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val_hi"));
+                LLVMValueRef sh = LLVMConstInt(ty_val, (half_size * 8), 0);
+                LLVMValueRef hi_shift = LLVMBuildShl(builder, hi, sh, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "hi_shift"));
+                LLVMValueRef val = LLVMBuildOr(builder, lo, hi_shift, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val"));
+                build_store_with_alignment(builder, val, addr_ptr, 1, GUEST_TAG);
+            }
+            LLVMBuildBr(builder, bb_addr_merge);
+
+            // Merge results
+            LLVMPositionBuilderAtEnd(builder, bb_addr_merge);
+            if (!is_store) {
+                LLVMValueRef phi_lo = LLVMBuildPhi(builder, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "phi_lo"));
+                LLVMValueRef phi_lo_incoming_values[] = {ldp_lo, load_lo};
+                LLVMBasicBlockRef phi_incoming_blocks[] = {bb_addr_al16, bb_addr_unal};
+                LLVMAddIncoming(phi_lo, phi_lo_incoming_values, phi_incoming_blocks, 2);
+                LLVMValueRef phi_hi = LLVMBuildPhi(builder, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "phi_hi"));
+                LLVMValueRef phi_hi_incoming_values[] = {ldp_hi, load_hi};
+                LLVMAddIncoming(phi_hi, phi_hi_incoming_values, phi_incoming_blocks, 2);
+                do_store(&u->operands[0], phi_lo, stack, prefix, false);
+                do_store(&u->operands[1], phi_hi, stack, prefix, false);
+            }
+        }
+    } else if (u->operands[3].attr_info.p.storage.atomic == ATOM_IFALIGN_PAIR) {
+        LLVMValueRef ptr_half_0 = LLVMBuildIntToPtr(builder, addr, LLVMPointerType(ty_half_val, 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "ptr_half_0"));
+        LLVMValueRef addr_half_1 = LLVMBuildAdd(builder, addr, LLVMConstInt(ty_addr, half_size, 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "addr_half_1_val"));
+        LLVMValueRef ptr_half_1 = LLVMBuildIntToPtr(builder, addr_half_1, LLVMPointerType(ty_half_val, 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "ptr_half_1"));
+        if (align >= half_size) {
+            if (!is_store) {
+                LLVMValueRef lo = build_load_with_alignment(builder, ty_half_val, ptr_half_0, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld_lo"), align, GUEST_TAG);
+                LLVMSetOrdering(lo, LLVMAtomicOrderingMonotonic);
+                LLVMValueRef hi = build_load_with_alignment(builder, ty_half_val, ptr_half_1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld_hi"), half_size, GUEST_TAG);
+                LLVMSetOrdering(hi, LLVMAtomicOrderingMonotonic);
+                do_store(&u->operands[0], lo, stack, prefix, false);
+                do_store(&u->operands[1], hi, stack, prefix, false);
+            } else {
+                LLVMValueRef st_lo = build_store_with_alignment(builder, val_lo, ptr_half_0, align, GUEST_TAG);
+                LLVMSetOrdering(st_lo, LLVMAtomicOrderingMonotonic);
+                LLVMValueRef st_hi = build_store_with_alignment(builder, val_hi, ptr_half_1, half_size, GUEST_TAG);
+                LLVMSetOrdering(st_hi, LLVMAtomicOrderingMonotonic);
+            }
+        } else {
+            // Need runtime logic to decide the address is aligned(to half) or not
+            LLVMValueRef addr_align_check = LLVMBuildAnd(builder, addr, LLVMConstInt(ty_addr, (half_size - 1), 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "align_check"));
+            LLVMValueRef b = LLVMBuildICmp(builder, LLVMIntEQ, addr_align_check, LLVMConstInt(ty_addr, 0, 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "addr_al"));
+            LLVMBasicBlockRef bb_addr_al = LLVMAppendBasicBlock(F, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "al"));
+            LLVMBasicBlockRef bb_addr_unal = LLVMAppendBasicBlock(F, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "unal"));
+            LLVMBasicBlockRef bb_addr_merge = LLVMAppendBasicBlock(F, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "merge"));
+            LLVMBuildCondBr(builder, b, bb_addr_al, bb_addr_unal);
+
+            // Atomic path
+            LLVMPositionBuilderAtEnd(builder, bb_addr_al);
+            LLVMValueRef atomic_lo = NULL;
+            LLVMValueRef atomic_hi = NULL;
+            if (!is_store) {
+                atomic_lo = build_load_with_alignment(builder, ty_half_val, ptr_half_0, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld_lo"), half_size, GUEST_TAG);
+                LLVMSetOrdering(atomic_lo, LLVMAtomicOrderingMonotonic);
+                atomic_hi = build_load_with_alignment(builder, ty_half_val, ptr_half_1, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld_hi"), half_size, GUEST_TAG);
+                LLVMSetOrdering(atomic_hi, LLVMAtomicOrderingMonotonic);
+            } else {
+                LLVMValueRef st_lo = build_store_with_alignment(builder, val_lo, ptr_half_0, half_size, GUEST_TAG);
+                LLVMSetOrdering(st_lo, LLVMAtomicOrderingMonotonic);
+                LLVMValueRef st_hi = build_store_with_alignment(builder, val_hi, ptr_half_1, half_size, GUEST_TAG);
+                LLVMSetOrdering(st_hi, LLVMAtomicOrderingMonotonic);
+            }
+            LLVMBuildBr(builder, bb_addr_merge);
+
+            // None-atomic path
+            LLVMPositionBuilderAtEnd(builder, bb_addr_unal);
+            LLVMValueRef load_lo = NULL;
+            LLVMValueRef load_hi = NULL;
+            if (!is_store) {
+                LLVMValueRef val = build_load_with_alignment(builder, LLVMInt128Type(), addr_ptr, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "ld"), 1, GUEST_TAG);
+                load_lo = LLVMBuildTrunc(builder, val, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "lo"));
+                LLVMValueRef sh = LLVMConstInt(ty_val, (half_size * 8), 0);
+                LLVMValueRef sh_val = LLVMBuildLShr(builder, val, sh, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "sh"));
+                load_hi = LLVMBuildTrunc(builder, sh_val, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "hi"));
+            } else {
+                LLVMValueRef lo = LLVMBuildZExt(builder, val_lo, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val_lo"));
+                LLVMValueRef hi = LLVMBuildZExt(builder, val_hi, ty_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val_hi"));
+                LLVMValueRef sh = LLVMConstInt(ty_val, (half_size * 8), 0);
+                LLVMValueRef hi_shift = LLVMBuildShl(builder, hi, sh, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "hi_shift"));
+                LLVMValueRef val = LLVMBuildOr(builder, lo, hi_shift, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "val"));
+                build_store_with_alignment(builder, val, addr_ptr, 1, GUEST_TAG);
+            }
+            LLVMBuildBr(builder, bb_addr_merge);
+
+            // Merge results
+            LLVMPositionBuilderAtEnd(builder, bb_addr_merge);
+            if (!is_store) {
+                LLVMValueRef phi_lo = LLVMBuildPhi(builder, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "phi_lo"));
+                LLVMValueRef phi_lo_incoming_values[] = {atomic_lo, load_lo};
+                LLVMBasicBlockRef phi_incoming_blocks[] = {bb_addr_al, bb_addr_unal};
+                LLVMAddIncoming(phi_lo, phi_lo_incoming_values, phi_incoming_blocks, 2);
+                LLVMValueRef phi_hi = LLVMBuildPhi(builder, ty_half_val, assemble_name_2(&var_name[0], sizeof(var_name), prefix, "phi_hi"));
+                LLVMValueRef phi_hi_incoming_values[] = {atomic_hi, load_hi};
+                LLVMAddIncoming(phi_hi, phi_hi_incoming_values, phi_incoming_blocks, 2);
+                do_store(&u->operands[0], phi_lo, stack, prefix, false);
+                do_store(&u->operands[1], phi_hi, stack, prefix, false);
+            }
+        }
+    } else {
+        assert(0);
+    }
 }
 
 void translate_st(LLVMBuilderRef builder, StackAlloca *stack, const UnifiedInstr *u, const char *prefix) {
@@ -767,49 +1150,6 @@ void translate_st(LLVMBuilderRef builder, StackAlloca *stack, const UnifiedInstr
         skip_env_check = true;
     }
     do_store(&out, val, stack, prefix, skip_env_check);
-}
-
-void translate_st_with_attr(LLVMBuilderRef builder, StackAlloca *stack, const UnifiedInstr *u, const char *prefix) {
-    char var_name[32] = {0};
-    assert(u->operands[1].kind == OP_SLOT && u->operands[2].kind == OP_ATTR);
-    Operand op_addr = u->operands[1];
-    assert(op_addr.slot.type == SUB_SLOT_XREG || op_addr.slot.type == SUB_SLOT_TMP);
-    // Dirty hack to set address size
-    op_addr.slot.op_type = LLVMInt64;
-    assert(op_addr.slot.op_type <= (op_addr.slot.type == SUB_SLOT_TMP ? stack->tmp.tcg_ty[op_addr.slot.idx] : stack->xreg.tcg_ty[op_addr.slot.idx]));
-    LLVMValueRef addr = get_input_val_for_operand(&op_addr, stack, prefix);
-    LLVMValueRef ptr = LLVMBuildIntToPtr(builder, addr, LLVMPointerType(get_llvm_type(u->operands[1].slot.op_type), 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "ptr"));
-    LLVMValueRef val = get_input_val_for_operand(&u->operands[0], stack, prefix);
-    LLVMType src_ty = get_operand_type(&u->operands[0]);
-    if (u->operands[1].slot.op_type < src_ty) {
-        val = shrink_llvm_value(val, src_ty, u->operands[1].slot.op_type);
-    } else if (u->operands[1].slot.op_type > src_ty) {
-        if (u->operands[2].attr_info.p.storage.ext == SIGN) {
-            val = LLVMBuildSExt(builder, val, get_llvm_type(u->operands[1].slot.op_type), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "sext"));
-        } else {
-            val = LLVMBuildZExt(builder, val, get_llvm_type(u->operands[1].slot.op_type), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(val), "zext"));
-        }
-    }
-    build_store_with_alignment(builder, val, ptr, alignment_from_attr(u->operands[2].attr_info, u->operands[1].slot.op_type), GUEST_TAG);
-}
-
-// FIXME: should generate one store operation e.g. STP
-void translate_st2_with_attr(LLVMBuilderRef builder, StackAlloca *stack, const UnifiedInstr *u, const char *prefix) {
-    char var_name[32] = {0};
-    assert(u->operands[2].kind == OP_SLOT && u->operands[3].kind == OP_ATTR);
-    Operand op_addr = u->operands[2];
-    assert(op_addr.slot.type == SUB_SLOT_XREG || op_addr.slot.type == SUB_SLOT_TMP);
-    // Dirty hack to set address size
-    op_addr.slot.op_type = LLVMInt64;
-    assert(op_addr.slot.op_type <= (op_addr.slot.type == SUB_SLOT_TMP ? stack->tmp.tcg_ty[op_addr.slot.idx] : stack->xreg.tcg_ty[op_addr.slot.idx]));
-    LLVMValueRef addr = get_input_val_for_operand(&op_addr, stack, prefix);
-    LLVMValueRef ptr = LLVMBuildIntToPtr(builder, addr, LLVMPointerType(get_llvm_type(LLVMInt64), 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr), "ptr"));
-    LLVMValueRef elem0 = get_input_val_for_operand(&u->operands[0], stack, prefix);
-    build_store_with_alignment(builder, elem0, ptr, alignment_from_attr(u->operands[3].attr_info, u->operands[2].slot.op_type), GUEST_TAG);
-    LLVMValueRef addr2 = LLVMBuildAdd(builder, addr, LLVMConstInt(get_llvm_type(LLVMInt64), 8, 0), assemble_name_2(&var_name[0], sizeof(var_name), prefix, "addr_high_val"));
-    ptr = LLVMBuildIntToPtr(builder, addr2, LLVMPointerType(get_llvm_type(LLVMInt64), 0), assemble_name_2(&var_name[0], sizeof(var_name), LLVMGetValueName(addr2), "ptr"));
-    LLVMValueRef elem1 = get_input_val_for_operand(&u->operands[1], stack, prefix);
-    build_store_with_alignment(builder, elem1, ptr, 8, GUEST_TAG);
 }
 
 int translate_func_addr(LLVMBuilderRef builder, LLVMValueRef F, StackAlloca *stack, const UnifiedInstr *u, const char *prefix) {
@@ -1437,9 +1777,9 @@ int translate_batch(LLVMModuleRef module, LLVMBuilderRef builder, LLVMValueRef F
             CASE(ld_vec, translate_ld);
             CASE(ld_i32, translate_ld);
             CASE(ld_i64, translate_ld);
-            CASE(qemu_ld_i32, translate_ld_with_attr);
-            CASE(qemu_ld_i64, translate_ld_with_attr);
-            CASE(qemu_ld2_i128, translate_ld2_with_attr);
+            CASE_FUNC(qemu_ld_i32, translate_ldst_with_attr);
+            CASE_FUNC(qemu_ld_i64, translate_ldst_with_attr);
+            CASE_FUNC(qemu_ld2_i128, translate_ldst2_with_attr);
             CASE(st8_i32, translate_st);
             CASE(st8_i64, translate_st);
             CASE(st16_i32, translate_st);
@@ -1448,9 +1788,9 @@ int translate_batch(LLVMModuleRef module, LLVMBuilderRef builder, LLVMValueRef F
             CASE(st_i32, translate_st);
             CASE(st_i64, translate_st);
             CASE(st_vec, translate_st);
-            CASE(qemu_st_i32, translate_st_with_attr);
-            CASE(qemu_st_i64, translate_st_with_attr);
-            CASE(qemu_st2_i128, translate_st2_with_attr);
+            CASE_FUNC(qemu_st_i32, translate_ldst_with_attr);
+            CASE_FUNC(qemu_st_i64, translate_ldst_with_attr);
+            CASE_FUNC(qemu_st2_i128, translate_ldst2_with_attr);
             CASE_FUNC(set_label, translate_set_label);
             CASE_FUNC(br, translate_br);
             CASE_FUNC_WITH_RC(func_addr, translate_func_addr);

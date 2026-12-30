@@ -152,6 +152,8 @@ trampoline_helper_fsave:                // @trampoline_helper_fsave
 	.type	Fx0_1,@function
 Fx0_1:                                  // @Fx0_1
 // %bb.0:                               // %entry
+	ldr	x14, [x25, #11416]
+	ldur	xzr, [x14, #-16]
 	b	Fx55aa
 .Lfunc_end2:
 	.size	Fx0_1, .Lfunc_end2-Fx0_1

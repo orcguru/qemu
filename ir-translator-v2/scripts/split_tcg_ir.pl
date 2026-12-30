@@ -340,11 +340,6 @@ if (@out_buffer) {
     `rm -f $ARGV[0].splits/$file_idx.tcg.ir`;
 }
 
-`ls $ARGV[0].splits/*.ir | parallel $script_folder/update_alignment.pl`;
-open OUT, "> $ARGV[0].splits/END.hex" or die "Cannot open $ARGV[0].splits/END.hex for write!\n";
-print OUT "$current_block_x86_offset\n";
-close OUT;
-
 print "$ARGV[0] func group size stat:\nsize count\n";
 my @sorted_key = sort {$a <=> $b} keys %func_group_size_stat;
 foreach my $k (@sorted_key) {

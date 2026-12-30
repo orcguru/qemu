@@ -166,12 +166,12 @@ if ($output_aot_name eq "") {
 `cp $obj_folder/$entry_name $obj_folder/custom.ld`;
 `cat $script_folder/custom_fixed_pie.ld >> $obj_folder/custom.ld`;
 if ($arch eq "aarch64") {
-  `cd $obj_folder && ld --allow-multiple-definition --no-eh-frame-hdr -T custom.ld -pie -o $output_aot_name $total_obj_order $script_folder/../tools/libhelper.so /lib64/libc.so.6 /lib/ld-linux-aarch64.so.1`;
+  `cd $obj_folder && ld --allow-multiple-definition --no-eh-frame-hdr -T custom.ld -pie -o $output_aot_name $total_obj_order $script_folder/../tools/libhelper.so /lib64/libc.so.6 /lib/ld-linux-aarch64.so.1 /usr/lib/gcc/aarch64-redhat-linux/14/libatomic.a`;
   if ($? != 0) {
     die "Linker failed!\n";
   }
 } else {
-  `cd $obj_folder && ld --allow-multiple-definition --no-eh-frame-hdr -T custom.ld -pie -o $output_aot_name.raw $total_obj_order $script_folder/../tools/libhelper.so /lib/riscv64-linux-gnu/libc.so.6 /lib/ld-linux-riscv64-lp64d.so.1`;
+  `cd $obj_folder && ld --allow-multiple-definition --no-eh-frame-hdr -T custom.ld -pie -o $output_aot_name.raw $total_obj_order $script_folder/../tools/libhelper.so /lib/riscv64-linux-gnu/libc.so.6 /lib/ld-linux-riscv64-lp64d.so.1 /usr/lib/gcc/riscv64-linux-gnu/13/libatomic.a`;
   if ($? != 0) {
     die "Linker failed!\n";
   }

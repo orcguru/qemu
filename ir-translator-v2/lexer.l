@@ -1408,28 +1408,28 @@ xsetbv                          xsetbv
 {IMMD}            { HANDLE_COLUMN; errno = 0; yylval->ival = strtoll(yytext + 1, NULL, 10); assert(!errno); return IMMD; }
 {NUM}             { HANDLE_COLUMN; yylval->ival = atoi(yytext); return IMM; }
 {LABEL}           { HANDLE_COLUMN; yylval->ival = atoi(yytext + 2); return LABEL; }
-{noat}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.atomic = ATOM_NONE; return MEMATTR; }
-{sub}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.atomic = ATOM_SUBALIGN; return MEMATTR; }
-{w16p}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.atomic = ATOM_WITHIN16_PAIR; return MEMATTR; }
-{w16}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.atomic = ATOM_WITHIN16; return MEMATTR; }
-{pair}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.atomic = ATOM_IFALIGN_PAIR; return MEMATTR; }
-{un}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.alignment = UNALIGNED; return MEMATTR; }
-{unal}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.alignment = UNALIGNED; return MEMATTR; }
-{al}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.alignment = ALIGN_MEM_SIZE; return MEMATTR; }
-{al2}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.alignment = ALIGN_2; return MEMATTR; }
-{al4}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.alignment = ALIGN_4; return MEMATTR; }
-{al8}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.alignment = ALIGN_8; return MEMATTR; }
-{al16}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.alignment = ALIGN_16; return MEMATTR; }
-{al32}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.alignment = ALIGN_32; return MEMATTR; }
-{al64}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.alignment = ALIGN_64; return MEMATTR; }
-{sb}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.ext = SIGN; yylval->attr_info.p.storage.size = SRC1B; return MEMATTR; }
-{lesw}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.ext = SIGN; yylval->attr_info.p.storage.size = SRC2B; return MEMATTR; }
-{lesl}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.ext = SIGN; yylval->attr_info.p.storage.size = SRC4B; return MEMATTR; }
-{ub}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.ext = ZERO; yylval->attr_info.p.storage.size = SRC1B; return MEMATTR; }
-{leuw}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.ext = ZERO; yylval->attr_info.p.storage.size = SRC2B; return MEMATTR; }
-{leul}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.ext = ZERO; yylval->attr_info.p.storage.size = SRC4B; return MEMATTR; }
-{leq}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.ext = ZERO; yylval->attr_info.p.storage.size = SRC8B; return MEMATTR; }
-{leo}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; yylval->attr_info.p.storage.ext = ZERO; yylval->attr_info.p.storage.size = SRC16B; return MEMATTR; }
+{noat}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.atomic = ATOM_NONE; return MEMATTR; }
+{sub}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.atomic = ATOM_SUBALIGN; return MEMATTR; }
+{w16p}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.atomic = ATOM_WITHIN16_PAIR; return MEMATTR; }
+{w16}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.atomic = ATOM_WITHIN16; return MEMATTR; }
+{pair}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.atomic = ATOM_IFALIGN_PAIR; return MEMATTR; }
+{un}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.alignment = UNALIGNED; return MEMATTR; }
+{unal}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.alignment = UNALIGNED; return MEMATTR; }
+{al}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.alignment = ALIGN_MEM_SIZE; return MEMATTR; }
+{al2}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.alignment = ALIGN_2; return MEMATTR; }
+{al4}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.alignment = ALIGN_4; return MEMATTR; }
+{al8}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.alignment = ALIGN_8; return MEMATTR; }
+{al16}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.alignment = ALIGN_16; return MEMATTR; }
+{al32}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.alignment = ALIGN_32; return MEMATTR; }
+{al64}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.alignment = ALIGN_64; return MEMATTR; }
+{sb}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.ext = SIGN; yylval->attr_info.p.storage.size = SRC1B; return MEMATTR; }
+{lesw}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.ext = SIGN; yylval->attr_info.p.storage.size = SRC2B; return MEMATTR; }
+{lesl}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.ext = SIGN; yylval->attr_info.p.storage.size = SRC4B; return MEMATTR; }
+{ub}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.ext = ZERO; yylval->attr_info.p.storage.size = SRC1B; return MEMATTR; }
+{leuw}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.ext = ZERO; yylval->attr_info.p.storage.size = SRC2B; return MEMATTR; }
+{leul}            { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.ext = ZERO; yylval->attr_info.p.storage.size = SRC4B; return MEMATTR; }
+{leq}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.ext = ZERO; yylval->attr_info.p.storage.size = SRC8B; return MEMATTR; }
+{leo}             { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_STORAGE; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.storage.ext = ZERO; yylval->attr_info.p.storage.size = SRC16B; return MEMATTR; }
 {cc_src2}         { HANDLE_COLUMN; yylval->si.type = SUB_SLOT_ENVVAR; yylval->si.idx = cc_src2; yylval->si.op_type = LLVMInt64; return SLOT; }
 {es_base}         { HANDLE_COLUMN; yylval->si.type = SUB_SLOT_ENVVAR; yylval->si.idx = es_base; yylval->si.op_type = LLVMInt64; return SLOT; }
 {cs_base}         { HANDLE_COLUMN; yylval->si.type = SUB_SLOT_ENVVAR; yylval->si.idx = cs_base; yylval->si.op_type = LLVMInt64; return SLOT; }
@@ -1480,10 +1480,10 @@ xsetbv                          xsetbv
 {E16}             { HANDLE_COLUMN; yylval->vecspec.es = 16; return ES_TOKEN; }
 {E32}             { HANDLE_COLUMN; yylval->vecspec.es = 32; return ES_TOKEN; }
 {E64}             { HANDLE_COLUMN; yylval->vecspec.es = 64; return ES_TOKEN; }
-{OZ}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_SWAP; yylval->attr_info.p.swap = OZ; return SWAPATTR; }
-{IZ}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_SWAP; yylval->attr_info.p.swap = IZ; return SWAPATTR; }
-{OS}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_SWAP; yylval->attr_info.p.swap = OS; return SWAPATTR; }
-{IS}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_SWAP; yylval->attr_info.p.swap = IS; return SWAPATTR; }
+{OZ}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_SWAP; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.swap = OZ; return SWAPATTR; }
+{IZ}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_SWAP; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.swap = IZ; return SWAPATTR; }
+{OS}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_SWAP; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.swap = OS; return SWAPATTR; }
+{IS}              { HANDLE_COLUMN; yylval->attr_info.subt = SUB_ATTR_SWAP; memset(&yylval->attr_info.p, 0, sizeof(yylval->attr_info.p)); yylval->attr_info.p.swap = IS; return SWAPATTR; }
 {call}            { HANDLE_COLUMN; BEGIN(CALL_STATE); yylval->opc = call; return CALL; }
 <CALL_STATE>[ \t] ; // Ignore whitespace
 <CALL_STATE>{HELPER}  {

@@ -1,0 +1,13 @@
+FINAL:0x0 EXT:
+FUNC:0 N0
+qemu_st_i64 t0,t1,attr-stg:ATOM_NONE:UNALIGNED:ZERO:SRC8B,0x2
+qemu_ld_i64 [t0],t1,attr-stg:ATOM_IFALIGN:UNALIGNED:ZERO:SRC8B,0x2
+qemu_st_i64 t0,t1,attr-stg:ATOM_IFALIGN:UNALIGNED:ZERO:SRC4B,0x2
+qemu_ld_i64 [t0],t1,attr-stg:ATOM_IFALIGN:ALIGN_8:ZERO:SRC8B,0x2
+qemu_st_i64 t0,t1,attr-stg:ATOM_NONE:ALIGN_8:ZERO:SRC8B,0x2
+bswap32_i64 [t2],t2,attr-swp:iz,attr-swp:oz
+bswap32_i64 [t2],t2,attr-swp:is,attr-swp:oz
+bswap32_i64 [t2],t2,attr-swp:is,attr-swp:os
+bswap32_i64 [t2],t2,attr-swp:iz,attr-swp:os
+bswap32_i64 [t2],t2,attr-swp:iz,attr-swp:oz,attr-swp:is,attr-swp:os
+

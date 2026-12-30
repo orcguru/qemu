@@ -352,7 +352,17 @@ attrs:
     }
     | attrs PLUS attr
     {
-        $$ = $3;
+        $$.subt = $3.subt;
+        if ($3.subt == SUB_ATTR_STORAGE) {
+            $$.p.storage.atomic |= $3.p.storage.atomic;
+            $$.p.storage.alignment |= $3.p.storage.alignment;
+            $$.p.storage.ext |= $3.p.storage.ext;
+            $$.p.storage.size |= $3.p.storage.size;
+        } else if ($3.subt == SUB_ATTR_SWAP) {
+            $$.p.swap |= $3.p.swap;
+        } else {
+            assert(0);
+        }
     }
 ;
 

@@ -1118,6 +1118,7 @@ endef
 #   HELPER_EXAMPLE_<case>=<path>  per-case example ELF (staged as "example"):
 #       helper_ld_i128 -> tests/helper/example.helper_ld_i128
 #       helper_st_i128 -> tests/helper/example.helper_st_i128
+#       helper_atomic_cmpxchgo_{be,le}[_fail] -> example.helper_atomic_cmpxchgo_{be,le}[_fail]
 # Cases with STDERR:/qemu: expectations run qemu in a subshell with ulimit -c 0
 # (temporary; keeps the rest of the process tree's limit untouched).
 # ----------------------------------------------------------------------------
@@ -1136,6 +1137,12 @@ HELPER_EXAMPLE       ?= $(HELPER_DIR)/example
 # Set HELPER_EXAMPLE_<name>= (empty) to fall back to $(HELPER_EXAMPLE).
 HELPER_EXAMPLE_helper_ld_i128 ?= $(HELPER_DIR)/example.helper_ld_i128
 HELPER_EXAMPLE_helper_st_i128 ?= $(HELPER_DIR)/example.helper_st_i128
+# The cmpxchgo _fail variants each have their OWN guest executable (the
+# expected-failure behaviour is built into that ELF, not just into .tir/.exp).
+HELPER_EXAMPLE_helper_atomic_cmpxchgo_be      ?= $(HELPER_DIR)/example.helper_atomic_cmpxchgo_be
+HELPER_EXAMPLE_helper_atomic_cmpxchgo_be_fail ?= $(HELPER_DIR)/example.helper_atomic_cmpxchgo_be_fail
+HELPER_EXAMPLE_helper_atomic_cmpxchgo_le      ?= $(HELPER_DIR)/example.helper_atomic_cmpxchgo_le
+HELPER_EXAMPLE_helper_atomic_cmpxchgo_le_fail ?= $(HELPER_DIR)/example.helper_atomic_cmpxchgo_le_fail
 HELPER_LINK_OBJ      ?= ./scripts/native_link_obj.pl
 HELPER_ELF_ADD_MAPS  ?= ./tools/elf_add_maps
 HELPER_QEMU          ?= /home/felix/Build/qemu/qemu-x86_64
@@ -1761,13 +1768,20 @@ test-misc: $(TCG_MAPPER)
 #   <IR_QEMU> -d op,xmmoffset_info -D <name>.tir <name>
 #   $(MK_DIR)/scripts/split_tcg_ir.pl <name>.tir 0 ALL_EXTERNAL
 #   cd <name>.tir.splits
-#   ls *.ir | xargs -i sh -c "echo $(MK_DIR)/tcg_mapper -c {}" | parallel
+#   ls *.ir | xargs -i sh -c "echo <mapper-run.sh> {}" | parallel --jl build.log
+#       (per-.ir wrapper: on the LLVM ERROR env-reg hint, rerun that .ir with
+#        --qemu-aot-env-reg=aot; see X86_MAPPER_RETRY_* below)
 #   cd ..
 #   $(MK_DIR)/scripts/native_link_obj.pl ./<name>.tir.splits <name>.aot.pre
 #   $(MK_DIR)/tools/elf_add_maps ./<name>.tir.splits/<name>.aot.pre -o <name>.aot
 #   timeout -k $(QEMU_TIMEOUT_KILL) $(QEMU_TIMEOUT) \   (default 10m)
 #   stdbuf -o 0 -e 0 <RUN_QEMU> -plugin <plugin .so> <name> > stdout 2>stderr
 #   diff -u <name>.exp.out stdout ; compare x86_inst in <name>.exp.counter / stderr
+#
+# If a mapper run prints "LLVM ERROR: Please set flag --qemu-aot-env-reg=aot"
+# on stderr, that .ir is retried once with --qemu-aot-env-reg=aot. Per-.ir
+# stdout/stderr logs go to scratch/<name>/<base>.mapper.{out,err}, NOT into
+# <name>.tir.splits/, so native_link_obj.pl / the .o count are unaffected.
 #
 # After the parallel mapper step, the number of *.o files in
 # <name>.tir.splits/ must equal the number of *.ir files (each .ir is
@@ -1796,6 +1810,12 @@ X86_RUN_QEMU     ?= $(HELPER_QEMU)
 X86_PLUGIN       ?= $(HELPER_QEMU_PLUGIN)
 X86_STDBUF       ?= stdbuf -o 0 -e 0
 X86_MAPPER       ?= $(abspath $(TCG_MAPPER))
+
+# tcg_mapper sometimes aborts with an LLVM ERROR telling us the AOT env
+# register must be pinned. The per-.ir wrapper below detects that exact line
+# (literal, via grep -F) and reruns that .ir with this flag appended.
+X86_MAPPER_RETRY_FLAG ?= --qemu-aot-env-reg=aot
+X86_MAPPER_RETRY_MSG  ?= LLVM ERROR: Please set flag --qemu-aot-env-reg=aot
 X86_SPLITTER     ?= $(MK_DIR)/scripts/split_tcg_ir.pl
 X86_COMBINE_SPLITTER ?= $(MK_DIR)/scripts/combine_split_tcg_ir.pl
 X86_LINK_OBJ     ?= $(MK_DIR)/scripts/native_link_obj.pl
@@ -1912,8 +1932,32 @@ cd "$$name.tir.splits" || exit 1; \
 		echo "FAIL: $$bin (no *.ir files in $$name.tir.splits/)"; exit 1; \
 	fi; \
 	nir=$$(ls *.ir 2>/dev/null | wc -l); \
-	if ! ls *.ir | xargs -i sh -c "echo $(X86_MAPPER) -c {}" | parallel --jl build.log; then \
-		echo "FAIL: $$bin (tcg_mapper -c over *.ir / parallel)"; exit 1; \
+	export X86_MAPPER_PATH="$(X86_MAPPER)"; \
+	export X86_MAPPER_LOGDIR="$$(cd .. && pwd)"; \
+	export X86_MAPPER_RETRY_FLAG="$(X86_MAPPER_RETRY_FLAG)"; \
+	export X86_MAPPER_RETRY_MSG="$(X86_MAPPER_RETRY_MSG)"; \
+	printf '%s\n' \
+		'#!/bin/sh' \
+		'ir="$$1"' \
+		'base="$${ir%.ir}"' \
+		'err="$$X86_MAPPER_LOGDIR/$$base.mapper.err"' \
+		'out="$$X86_MAPPER_LOGDIR/$$base.mapper.out"' \
+		': > "$$err"; : > "$$out"' \
+		'if "$$X86_MAPPER_PATH" -c "$$ir" > "$$out" 2> "$$err"; then rc=0; else rc=$$?; fi' \
+		'if [ -n "$$X86_MAPPER_RETRY_MSG" ] && grep -F -q -- "$$X86_MAPPER_RETRY_MSG" "$$err"; then' \
+		'    echo "    tcg_mapper retry: $$ir with $$X86_MAPPER_RETRY_FLAG"' \
+		'    if "$$X86_MAPPER_PATH" -c "$$X86_MAPPER_RETRY_FLAG" "$$ir" >> "$$out" 2>> "$$err"; then rc=0; else rc=$$?; fi' \
+		'fi' \
+		'if [ "$$rc" -ne 0 ]; then' \
+		'    echo "tcg_mapper failed for $$ir (see $$err):" >&2' \
+		'    tail -n 20 "$$err" >&2' \
+		'fi' \
+		'exit "$$rc"' \
+		> "$$X86_MAPPER_LOGDIR/mapper-run.sh"; \
+	chmod +x "$$X86_MAPPER_LOGDIR/mapper-run.sh"; \
+	if ! ls *.ir | xargs -i sh -c "echo '$$X86_MAPPER_LOGDIR/mapper-run.sh' {}" | parallel --jl build.log; then \
+		echo "FAIL: $$bin (tcg_mapper -c over *.ir / parallel)"; \
+		echo "       mapper logs: $$X86_MAPPER_LOGDIR/*.mapper.err"; exit 1; \
 	fi; \
 	no=$$(ls *.o 2>/dev/null | wc -l); \
 	if [ "$$nir" -ne "$$no" ]; then \
