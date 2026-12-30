@@ -231,7 +231,16 @@ target_ulong HELPER(rdpid)(CPUX86State *env)
 #ifdef AOT
 #include "tcg/tcg-aot.h"
 
+void helper_aot_park(CPUX86State *env) {
+
+}
+
 void register_for_aot_helper(const char *name, uint64_t addr, const char *ret_type);
+void register_for_aot_helper_aot_park(void) __attribute__((weak,constructor));
+void register_for_aot_helper_aot_park()
+{
+    register_for_aot_helper("helper_aot_park", (uint64_t)helper_aot_park, "void");
+}
 
 extern void load_aot_image(const char *image_name, unsigned long start_code, unsigned long end_code, unsigned long entry);
 
@@ -432,13 +441,6 @@ void helper_jit(CPUX86State *env, unsigned long target)
     env->exception_is_int = 0;
     env->exception_next_eip = target;
     cpu_loop_exit(cs);
-}
-
-extern const uint8_t AES_sbox[256];
-void register_for_aot_helper_AES_sbox(void) __attribute__((weak,constructor));
-void register_for_aot_helper_AES_sbox()
-{
-    register_for_aot_helper("AES_sbox", (uint64_t)AES_sbox, "void");
 }
 
 void register_for_aot_helper_jit(void) __attribute__((weak,constructor));

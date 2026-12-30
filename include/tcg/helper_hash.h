@@ -1,31 +1,29 @@
 /*
- * Minimal Perfect Hash for QEMU helper function names (aarch64)
+ * Minimal Perfect Hash for the helper function names in helper.aarch64.txt
  *
- * GUARANTEED PROPERTIES:
- *   - Input: 1070 known helper function names
- *   - Output: slot in [0, 1070-1]
- *   - Collisions: ZERO (all names map to distinct slots)
- *   - Table overhead: 0 slots (100% utilization)
+ *   Names            : 1070
+ *   Table / slots    : 1070   (0 overhead, 100% utilization)
+ *   Collisions       : 0   (verified by test_helper_hash.c)
+ *   Buckets          : 1070
+ *   Seed array       : 1070 * 4 = 4280 bytes
  *
- * Algorithm: CHD (Compress-Hash-Displace)
- *   Step 1: Primary hash → bucket (djb2 with golden ratio)
- *   Step 2: Secondary hash → slot (polynomial with per-bucket seed)
+ * Algorithm: CHD (Compress-Hash-Displace), uint32_t arithmetic throughout.
+ *   primary   : h = NB*2654435761; h = h*33 + c   -> bucket = h % NB
+ *   secondary : h = seeds[bucket]; h = h*31 + c  -> slot   = h % N
  *
- * Memory: 4280 bytes for seed array + 8560 bytes for dispatch table
- *       = 12.5 KB total
+ * Usage:
+ *   int slot = helper_name_hash("helper_aot_park");   // 0 .. 1070-1
  */
 
-#include <stdio.h>
-#include <string.h>
+#ifndef HELPER_HASH_H
+#define HELPER_HASH_H
+
 #include <stdint.h>
 
-#define HELPER_HASH_N 1070
+#define HELPER_HASH_N  1070
 #define HELPER_HASH_NB 1070
 
-/* Bucket seeds for secondary hash.
- * Computed by CHD algorithm to guarantee no collisions.
- * 481 unique non-zero seeds + 589 zero seeds (for single-element buckets).
- */
+/* Per-bucket seeds computed by CHD; 482 non-zero entries. */
 static const uint32_t helper_hash_seeds[HELPER_HASH_NB] = {
     0, 0, 1, 0, 0, 0, 0, 0, 1, 0,
     8, 1, 2, 0, 2, 2, 5, 0, 0, 0,
@@ -48,7 +46,7 @@ static const uint32_t helper_hash_seeds[HELPER_HASH_NB] = {
     0, 1, 0, 2, 0, 0, 0, 1, 0, 0,
     0, 4, 3, 0, 0, 0, 0, 7, 4, 2,
     0, 0, 0, 0, 0, 0, 0, 0, 3, 2,
-    1, 0, 0, 2, 8, 1, 0, 5, 1, 0,
+    1, 0, 0, 2, 0, 1, 0, 5, 1, 0,
     8, 0, 2, 0, 0, 0, 1, 1, 1, 8,
     0, 1, 4, 0, 3, 0, 1, 1, 0, 0,
     0, 1, 0, 3, 9, 0, 4, 0, 7, 0,
@@ -126,33 +124,25 @@ static const uint32_t helper_hash_seeds[HELPER_HASH_NB] = {
     4, 8, 23, 0, 44, 0, 0, 0, 0, 16,
     0, 10, 0, 14, 3, 0, 0, 10, 42, 5,
     554, 0, 0, 2, 50, 0, 1, 0, 19, 0,
-    41, 91, 0, 0, 0, 0, 0, 21, 2, 13,
-    62, 42, 0, 60, 31, 19, 6, 13, 0, 4,
+    41, 91, 0, 0, 4, 0, 0, 21, 2, 13,
+    62, 42, 0, 35, 31, 49, 6, 13, 8, 4,
     11, 2, 0, 0, 0, 2, 4, 147, 0, 0,
     32, 0, 3, 3, 3, 10, 41, 24, 86, 0,
-    0, 81, 154, 0, 0, 0, 3, 3, 21050, 10,
+    0, 81, 35, 0, 0, 0, 3, 3, 34210, 10,
     1, 0, 113, 1, 19, 0, 0, 63, 54, 1,
     19, 0, 0, 173, 0, 68, 159, 0, 0, 945,
-    57, 0, 28, 70, 0, 0, 94, 0, 604, 805,
+    57, 0, 28, 70, 0, 0, 94, 0, 512, 1141,
 };
 
-/* Primary hash: djb2 variant.
- *   h = golden_ratio * HELPER_HASH_NB  (initial value)
- *   for each char: h = h*33 + char     (with uint32_t wrap)
- */
 static inline uint32_t helper_primary_hash(const char *name)
 {
     uint32_t h = (uint32_t)((uint64_t)HELPER_HASH_NB * 2654435761ULL);
     for (const char *p = name; *p; p++) {
-        h = ((h << 5) + h + (uint8_t)*p);
+        h = ((h << 5) + h + (uint8_t)*p);   /* h*33 + c */
     }
     return h;
 }
 
-/* Secondary hash: polynomial with per-bucket seed.
- *   h = seed  (initial value from bucket)
- *   for each char: h = h*31 + char  (with uint32_t wrap)
- */
 static inline uint32_t helper_secondary_hash(const char *name, uint32_t seed)
 {
     uint32_t h = seed;
@@ -162,15 +152,12 @@ static inline uint32_t helper_secondary_hash(const char *name, uint32_t seed)
     return h;
 }
 
-/* Minimal perfect hash function.
- * Returns slot index in [0, HELPER_HASH_N-1] for valid helper names.
- * Returns -1 if the name is not in the known set.
- */
+/* Returns a unique slot in [0, HELPER_HASH_N-1] for every known name. */
 static inline int32_t helper_name_hash(const char *name)
 {
-    uint32_t h = helper_primary_hash(name);
-    uint32_t bucket = h % HELPER_HASH_NB;
-    uint32_t seed = helper_hash_seeds[bucket];
-    uint32_t h2 = helper_secondary_hash(name, seed);
-    return (int32_t)(h2 % HELPER_HASH_N);
+    uint32_t bucket = helper_primary_hash(name) % HELPER_HASH_NB;
+    uint32_t seed   = helper_hash_seeds[bucket];
+    return (int32_t)(helper_secondary_hash(name, seed) % HELPER_HASH_N);
 }
+
+#endif /* HELPER_HASH_H */
