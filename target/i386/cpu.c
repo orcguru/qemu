@@ -9219,6 +9219,10 @@ static bool x86_cpu_update_smp_cache_topo(MachineState *ms, X86CPU *cpu,
 }
 #endif
 
+#ifdef AOT
+extern bool qemu_cf_parallel;
+#endif
+
 static void x86_cpu_realizefn(DeviceState *dev, Error **errp)
 {
     CPUState *cs = CPU(dev);
@@ -9234,7 +9238,7 @@ static void x86_cpu_realizefn(DeviceState *dev, Error **errp)
 #endif
 
 #ifdef AOT
-    tcg_cflags_set(cs, CF_PCREL | CF_NOIRQ | CF_NO_GOTO_TB | CF_PARALLEL);
+    tcg_cflags_set(cs, CF_PCREL | CF_NOIRQ | CF_NO_GOTO_TB | (qemu_cf_parallel ? CF_PARALLEL : 0));
 #endif
     /*
      * x-vendor-cpuid-only and v2 should be initernal only. But
