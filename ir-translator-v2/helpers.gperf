@@ -4,6 +4,7 @@
 %}
 struct HelperEntry { const char *name; HelperType hlp; };
 %%
+aot_park, helper_aot_park
 aaa, helper_aaa
 aad, helper_aad
 aam, helper_aam

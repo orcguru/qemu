@@ -202,6 +202,7 @@ andc_vec                        andc_vec
 and_i32                         and_i32
 and_i64                         and_i64
 and_vec                         and_vec
+aot_park                        aot_park
 atomic_add_fetchb               atomic_add_fetchb
 atomic_add_fetchl_be            atomic_add_fetchl_be
 atomic_add_fetchl_le            atomic_add_fetchl_le

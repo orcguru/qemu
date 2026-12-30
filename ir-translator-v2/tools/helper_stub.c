@@ -22,6 +22,7 @@ int stress_exception;
 __thread uintptr_t helper_retaddr;
 uintptr_t guest_base;
 unsigned cpuinfo;
+void helper_aot_park() {}
 void helper_aaa() {}
 void helper_aad() {}
 void helper_aam() {}
