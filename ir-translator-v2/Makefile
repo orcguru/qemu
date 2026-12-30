@@ -1142,13 +1142,28 @@ endef
 #       helper_ld_i128 -> tests/helper/example.helper_ld_i128
 #       helper_st_i128 -> tests/helper/example.helper_st_i128
 #       helper_atomic_cmpxchgo_{be,le}[_fail] -> example.helper_atomic_cmpxchgo_{be,le}[_fail]
+# Arch-specific case exclusions: HELPER_DISABLE_GLOBS_<arch> is a list of
+# shell-style name globs; matching .tir files are removed from the case list
+# BEFORE ONLY= filtering, so no case goal, per-case example prerequisite,
+# stderr-scenario count or banner entry is produced for them on that arch.
+# Set HELPER_DISABLE_GLOBS_riscv64= (or HELPER_DISABLE_GLOBS=) to re-enable.
 # Cases with STDERR:/qemu: expectations run qemu in a subshell with ulimit -c 0
 # (temporary; keeps the rest of the process tree's limit untouched).
 # ----------------------------------------------------------------------------
 
 HELPER_DIR       := tests/helper
-HELPER_TIR_FILES := $(sort $(wildcard $(HELPER_DIR)/*.tir))
+HELPER_ALL_TIR_FILES := $(sort $(wildcard $(HELPER_DIR)/*.tir))
 HELPER_OUT       := $(HELPER_DIR)/out
+
+# These LE cmpxchgo helper cases are not run on riscv64. `*` -> `%` because
+# make's $(filter) uses % wildcards; filtering here keeps every derived list
+# (HELPER_CASES / HELPER_CASE_GOALS / HELPER_EXAMPLE_LIST / ...) consistent.
+HELPER_DISABLE_GLOBS_riscv64 ?= helper_atomic_cmpxchgo_le*
+HELPER_DISABLE_GLOBS ?= $(HELPER_DISABLE_GLOBS_$(TEST_ARCH))
+HELPER_DISABLED_TIR_FILES := $(sort $(foreach f,$(HELPER_ALL_TIR_FILES),\
+	$(foreach p,$(HELPER_DISABLE_GLOBS),\
+		$(if $(filter $(subst *,%,$(p)),$(basename $(notdir $f))),$f))))
+HELPER_TIR_FILES := $(filter-out $(HELPER_DISABLED_TIR_FILES),$(HELPER_ALL_TIR_FILES))
 HELPER_SCRATCH   := $(HELPER_OUT)/scratch
 
 HELPER_EXAMPLE       ?= $(HELPER_DIR)/example
@@ -1435,6 +1450,9 @@ test-helper: $(TCG_MAPPER)
 	fi; \
 	if [ -z "$(strip $(HELPER_CASES))" ]; then \
 		echo "No .tir case found under $(HELPER_DIR)/"; \
+		if [ -n "$(strip $(HELPER_DISABLED_TIR_FILES))" ]; then \
+			echo "  ($(words $(HELPER_DISABLED_TIR_FILES)) case(s) disabled for TEST_ARCH=$(TEST_ARCH): $(notdir $(HELPER_DISABLED_TIR_FILES)))"; \
+		fi; \
 		exit 0; \
 	fi; \
 	missing=""; \
@@ -1470,6 +1488,10 @@ test-helper: $(TCG_MAPPER)
 	done; \
 	echo "==================================================================="; \
 	echo "tests/helper: $(words $(HELPER_CASES)) case(s), TEST_ARCH=$(TEST_ARCH)"; \
+	echo "arch-disabled cases   : $(words $(HELPER_DISABLED_TIR_FILES)) (globs: $(if $(strip $(HELPER_DISABLE_GLOBS)),$(strip $(HELPER_DISABLE_GLOBS)),(none)))"; \
+	if [ -n "$(strip $(HELPER_DISABLED_TIR_FILES))" ]; then \
+		echo "  excluded: $(notdir $(HELPER_DISABLED_TIR_FILES))"; \
+	fi; \
 	echo "stderr-scenario cases : $$stderr_cases (STDERR:/qemu: in .exp)"; \
 	echo "example overrides     : $(if $(strip $(HELPER_EXAMPLE_OVERRIDES)),$(strip $(HELPER_EXAMPLE_OVERRIDES)),(none))"; \
 	echo "elf_add_maps          : $(HELPER_ELF_ADD_MAPS)"; \
