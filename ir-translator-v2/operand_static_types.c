@@ -716,6 +716,7 @@ const LLVMType helper_arg_type[HELPER_MAX][MAX_HELPER_PARAM_CNT] = {
     [helper_aad] = {LLVMInt64, LLVMInt64},
     [helper_aam] = {LLVMInt64, LLVMInt64},
     [helper_aas] = {LLVMInt64},
+    [helper_aot_park] = {LLVMInt64},
     [helper_bndck] = {LLVMInt64, LLVMInt32},
     [helper_bnd_jmp] = {LLVMInt64},
     [helper_bndldx32] = {LLVMInt64, LLVMInt64, LLVMInt64},

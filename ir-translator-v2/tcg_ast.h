@@ -125,6 +125,7 @@ typedef enum __attribute__((packed)) {
 
 #define HELPER_LIST \
     X(not_a_helper) /* catch invalid helper passed through by lexer */ \
+    X(helper_aot_park) \
     X(helper_aaa) \
     X(helper_aad) \
     X(helper_aam) \
