@@ -1,0 +1,9 @@
+[ RUN      ] fallthrough
+[       OK ]
+[ RUN      ] jump
+[       OK ]
+[ RUN      ] fallthrough [cross]
+[       OK ]
+[ RUN      ] jump [cross]
+[       OK ]
+[  PASSED  ]

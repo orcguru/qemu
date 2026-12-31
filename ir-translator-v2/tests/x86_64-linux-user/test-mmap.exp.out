@@ -1,0 +1,9 @@
+pagesize=4096 pagemask=fff
+check_aligned_anonymous_unfixed_mmaps passed
+check_aligned_anonymous_unfixed_colliding_mmaps passed
+check_aligned_anonymous_fixed_mmaps addr=0x7175c7b22000 passed
+check_file_unfixed_mmaps passed
+check_file_fixed_mmaps addr=0x7175c7aaa000 passed
+check_file_fixed_eof_mmaps addr=0x7175c7b1e000 passed
+check_file_unfixed_eof_mmaps passed
+check_invalid_mmaps addr=0xffffffffffffffffcheck_invalid_mmaps addr=0xffffffffffffffff passed

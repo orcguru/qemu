@@ -1,0 +1,11 @@
+1..10
+ok 1 - do_test(&tests[i])
+ok 2 - do_test(&tests[i])
+ok 3 - do_test(&tests[i])
+ok 4 - do_test(&tests[i])
+ok 5 - do_test(&tests[i])
+ok 6 - do_test(&tests[i])
+ok 7 - do_test(&tests[i])
+ok 8 - do_test(&tests[i])
+ok 9 - do_test(&tests[i])
+ok 10 - do_test(&tests[i])

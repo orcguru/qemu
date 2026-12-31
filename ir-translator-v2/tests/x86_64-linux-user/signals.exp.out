@@ -1,0 +1,21 @@
+thread0: started
+thread0: saw 0 alarms from 0
+thread1: started
+thread3: started
+thread2: started
+thread4: started
+thread5: started
+thread6: started
+thread7: started
+thread8: started
+thread9: started
+thread1: saw 0 alarms from 100
+thread2: saw 0 alarms from 200
+thread3: saw 0 alarms from 301
+thread4: saw 0 alarms from 403
+thread5: saw 0 alarms from 503
+thread6: saw 0 alarms from 602
+thread7: saw 0 alarms from 701
+thread8: saw 0 alarms from 801
+thread9: saw 0 alarms from 908
+shutting down after: 2000 signals
