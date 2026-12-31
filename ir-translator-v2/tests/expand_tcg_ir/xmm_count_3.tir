@@ -1,4 +1,4 @@
-; -x 3
+; -x 3 -cf-parallel off
 XMM0:$0x360
 XMM1:$0x3a0
 XMM2:$0x3e0

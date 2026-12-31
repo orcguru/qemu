@@ -115,6 +115,8 @@ func:
         /* Expand macro instructions */
         ctx->hex_offset = $3;
         debug_print_instr(ctx, "ORIG");
+        expand_parallel_check(ctx);
+        debug_print_instr(ctx, "after expand_parallel_check");
         build_per_instr_masks_collect_use_def(ctx);
         expand_tmp_slot_preservation(ctx);
         debug_print_instr(ctx, "after expand_tmp_slot_preservation");

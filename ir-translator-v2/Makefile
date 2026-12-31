@@ -661,6 +661,13 @@ test-expand-tcg-ir-update: $(TCG_PRINTER)
 #   make test-san                          # same, under the sanitizer
 #   make test-san SAN=msan REPEAT=3
 
+# A .tir whose FIRST line is a directive comment, e.g.
+#     ; -cf-parallel off
+# makes this suite run that case's tcg_mapper with `-cf-parallel off`.
+# Recognised prefix: LLVM_TIR_DIRECTIVE_PREFIX (default -cf-parallel). The
+# directive is applied in BOTH test-llvm-ir and test-llvm-ir-update, so a
+# golden is always recorded with the exact flags it is compared against.
+#
 #   tests/translate_to_llvm_ir/out/$(TEST_ARCH)/<name>.ll
 #   tests/translate_to_llvm_ir/out/$(TEST_ARCH)/<name>.annotate.ll       <- raw
 #   tests/translate_to_llvm_ir/out/$(TEST_ARCH)/<name>.annotate.norm.ll  <- compared
@@ -688,6 +695,24 @@ LLVM_TIR_OUTDIR := $(LLVM_TIR_DIR)/out/$(TEST_ARCH)
 LLVM_ANNOTATE ?= ./scripts/llvm_annotate.py
 PYTHON        ?= python3
 MAPPER_FLAGS  ?= -d
+
+# Leading-directive comment in a .tir -> extra tcg_mapper arguments for THAT
+# case. Only line 1 is inspected; the captured text is restricted to a safe
+# flag charset (no shell metacharacters) and appended verbatim to the mapper
+# command. Set LLVM_TIR_DIRECTIVE_PREFIX= (empty) to disable the mechanism.
+LLVM_TIR_DIRECTIVE_PREFIX ?= -cf-parallel
+
+define LLVM_MAPPER_DIRECTIVE_SH
+extra_mapper=""; \
+	if [ -n "$(LLVM_TIR_DIRECTIVE_PREFIX)" ]; then \
+		head_line=$$(head -n 1 "$$tir" 2>/dev/null); \
+		directive=$$(printf '%s\n' "$$head_line" | sed -n 's/^[[:space:]]*;[[:space:]]*\($(LLVM_TIR_DIRECTIVE_PREFIX)[A-Za-z0-9_.=,/+[:space:]-]*\)[[:space:]]*$$/\1/p'); \
+		if [ -n "$$directive" ]; then \
+			extra_mapper="$$directive"; \
+			echo "    tcg_mapper extra flags for $$name: $$extra_mapper (.tir head directive)"; \
+		fi; \
+	fi;
+endef
 
 #   make test-llvm-ir LL_FILTER=
 #   make test-llvm-ir LL_FILTER='sed -E "s/!\"[^\"]*[Vv]ersion [^\"]*\"/!\"<COMPILER_VERSION>\"/g"'
@@ -722,6 +747,7 @@ test-llvm-ir: $(TCG_MAPPER)
 	@echo "translate_to_llvm_ir: $(words $(LLVM_TIR_CASES)) case(s), TEST_ARCH=$(TEST_ARCH)"
 	@echo "golden file pattern : <name>.tir.$(TEST_ARCH).ll"
 	@echo "normalisation       : $(if $(strip $(LL_FILTER)),compiler version strings neutralised,off - byte-for-byte compare)"
+	@echo "head directives     : $(if $(strip $(LLVM_TIR_DIRECTIVE_PREFIX)),$(LLVM_TIR_DIRECTIVE_PREFIX) (per-.tir extra mapper flags),(disabled))"
 	@echo "==================================================================="
 	@rc=0; pass=0; fail=0; skip=0; unstable=0; \
 	runs=$(REPEAT); \
@@ -729,6 +755,7 @@ test-llvm-ir: $(TCG_MAPPER)
 	[ "$$runs" -ge 1 ] || runs=1; \
 	for tir in $(LLVM_TIR_CASES); do \
 	name=$$(basename "$$tir" .tir); \
+	$(LLVM_MAPPER_DIRECTIVE_SH) \
 	ll="$(LLVM_TIR_OUTDIR)/$$name.ll"; \
 	ann="$(LLVM_TIR_OUTDIR)/$$name.annotate.ll"; \
 	annn="$(LLVM_TIR_OUTDIR)/$$name.annotate.norm.ll"; \
@@ -743,7 +770,7 @@ test-llvm-ir: $(TCG_MAPPER)
 	i=1; \
 	while [ $$i -le $$runs ]; do \
 	echo "==> $$tir (run $$i/$$runs)"; \
-	st=0; $(TCG_MAPPER) $(MAPPER_FLAGS) "$$tir" > "$$ll" 2> "$$errlog" || st=$$?; \
+	st=0; $(TCG_MAPPER) $(MAPPER_FLAGS) $$extra_mapper "$$tir" > "$$ll" 2> "$$errlog" || st=$$?; \
 	if [ "$$st" -eq $(SAN_ERROR_EXIT) ]; then \
 	echo "SANITIZER FAIL: $$tir - see $$errlog"; \
 	tail -n 25 "$$errlog"; \
@@ -812,7 +839,8 @@ test-llvm-ir-update: $(TCG_MAPPER)
 	gold="$${tir}.$(TEST_ARCH).ll"; \
 	tmp="$${gold}.tmp"; \
 	echo "==> $$tir"; \
-	if $(TCG_MAPPER) $(MAPPER_FLAGS) "$$tir" > "$$ll" && \
+	$(LLVM_MAPPER_DIRECTIVE_SH) \
+	if $(TCG_MAPPER) $(MAPPER_FLAGS) $$extra_mapper "$$tir" > "$$ll" && \
 	   $(PYTHON) $(LLVM_ANNOTATE) -o "$$ann" "$$ll" && \
 	   $(LL_NORMALIZE) "$$ann" > "$$tmp"; then \
 	mv -f "$$tmp" "$$gold"; \

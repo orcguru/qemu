@@ -5,7 +5,7 @@ func_addr t1,helper_cc_compute_all
 call_qemuaot t1,[cc_src],cc_dst,cc_src,cc_src2(env),cc_op VEC_ARGS:
 brcond_i64 cc_src,0x41,tsteq,L0
 func_addr t2,0x16985,0x2
-func_addr t3,0x16985,0x0
+func_addr t3,0x16985,0x1
 tail_call_qemuaot t2,env,0x2,t3 VEC_ARGS:
 set_label L0
 ld_i32 [t0],env:0xd0

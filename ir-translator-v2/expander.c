@@ -33,6 +33,12 @@ void sanity_check_op_type_solid(const TcgContext *ctx) {
         Operand _ops[] = { __VA_ARGS__ };                                   \
         size_t _cnt = sizeof(_ops) / sizeof(_ops[0]);                       \
         UnifiedInstr *_u = new_instr(ctx, opc, vs, es, _ops, _cnt, false);         \
+        const UnifiedInstr *u_orig = u;                                     \
+        if (u_orig) {                                                       \
+            _u->uidx = u_orig->uidx;                                        \
+        } else {                                                            \
+            _u->uidx = -1;                                                  \
+        }                                                                   \
         expand_slot_alias(ctx, _u);                                         \
         update_slot_types(ctx, _u);                                         \
         register_vec_spare_stack_alloca(ctx, _u);                           \
@@ -282,6 +288,57 @@ void expand_ret(TcgContext *ctx) {
                       ENV_OP(0), SLOT_OP_EXTRA(u->operands[0].slot.type, u->operands[0].slot.idx, u->operands[0].slot.op_type));
 
     instr_list_remove_and_free(&ctx->instr_head, &ctx->instr_tail, u);
+}
+
+extern int get_cf_parallel_setting(void);
+void expand_parallel_check(TcgContext *ctx) {
+    if (!get_cf_parallel_setting()) {
+        return;
+    }
+    bool got_brcond = false;
+    uint16_t max_label = 0;
+    UnifiedInstr *u = ctx->instr_head;
+    while (u) {
+        if (u->opc == brcond_i64 || u->opc == brcond_i32) {
+            got_brcond = true;
+        } else if (u->opc == set_label) {
+            assert(u->operands[0].kind == OP_LABEL);
+            if (u->operands[0].label > max_label) {
+                max_label = u->operands[0].label;
+            }
+        }
+        u = u->next;
+    }
+    if (!got_brcond) {
+        return;
+    }
+    // Insert aot_park check
+    u = ctx->instr_head;
+    while (u) {
+        if (u->opc != jmp_direct) {
+            u = u->next;
+            continue;
+        }
+        uint16_t next_label = ++max_label;
+        int tmp1 = get_next_tmp_idx(ctx);
+
+        // - GET CPUState.exit_request
+        // ld8u_i64 tmp_N1,env,$0xb7f
+        EMIT_INSTR_BEFORE(ctx, &ctx->instr_head, &ctx->instr_tail, u, ld8u_i64, 0, 0,
+                          SLOT_OP(SUB_SLOT_TMP, tmp1),
+                          ENV_OP(0), IMM_OP(-(QEMU_SIZEOF_CPUSTATE - QEMU_OFFSETOF_CPUSTATE_EXIT_REQUEST)));
+
+        // - Branch to jmp_direct when exit_request is off
+        EMIT_INSTR_BEFORE(ctx, &ctx->instr_head, &ctx->instr_tail, u, brcond_i64, 0, 0, SLOT_OP(SUB_SLOT_TMP, tmp1), IMM_OP(0), RELOP_OP(eq), LABEL_OP(next_label));
+
+        // - Call helper_aot_park since exit_request is on
+        EMIT_INSTR_BEFORE(ctx, &ctx->instr_head, &ctx->instr_tail, u, call, 0, 0, SYMBOL_OP(helper_aot_park), IMM_OP(0), IMM_OP(0), ENV_OP(0));
+
+        // - Branch target
+        EMIT_INSTR_BEFORE(ctx, &ctx->instr_head, &ctx->instr_tail, u, set_label, 0, 0, LABEL_OP(next_label));
+
+        u = u->next;
+    }
 }
 
 void expand_jmp_direct(TcgContext *ctx) {
@@ -784,7 +841,9 @@ int lookup_next_func_idx(const TcgContext *ctx,
     // Lookup the index of the next instruction from instr_head list
     uint32_t next_idx = -1;
     for (const UnifiedInstr *i = ctx->instr_head; i; i = i->next) {
-        if (i->uidx == u->uidx && i->next) {
+        if (i->uidx == u->uidx &&
+            (i->opc == u->opc || (i->opc == call && u->opc == tail_call_qemuaot)) &&
+            i->next) {
             next_idx = i->next->uidx;
             break;
         }
@@ -792,13 +851,21 @@ int lookup_next_func_idx(const TcgContext *ctx,
     assert(next_idx != -1);
     for (int i = 0; i < ctx->llvm_func_set.num_lists; ++i) {
         const UnifiedInstr *ui = ctx->llvm_func_set.lists[i].head;
-        while (ui) {
-            if (ui->uidx == next_idx) {
+        if (!ui) {
+            continue;
+        }
+        if (ui->uidx == next_idx) {
+            return i;
+        } else {
+            while (ui && ui->uidx == -1 && ui->next) {
+                ui = ui->next;
+            }
+            if (ui && ui->uidx == next_idx) {
                 return i;
             }
-            ui = ui->next;
         }
     }
+    debug_print_instr(ctx, "at error");
     assert(0);
     return -1;
 }

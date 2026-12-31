@@ -19,6 +19,25 @@ extern const char *helper_str[];
 
 static int debug_enabled = 0;
 int cfg_xmm_count = XMM_COUNT;
+/* -cf-parallel: TCG CF_PARALLEL cflag context of the input IR (default: on) */
+static int g_cf_parallel = 1;
+
+int get_cf_parallel_setting(void) {
+    return g_cf_parallel;
+}
+
+static int set_cf_parallel(const char *arg) {
+    if (strcmp(arg, "on") == 0) {
+        g_cf_parallel = 1;
+        return 0;
+    }
+    if (strcmp(arg, "off") == 0) {
+        g_cf_parallel = 0;
+        return 0;
+    }
+    fprintf(stderr, "Error: invalid value '%s' for -cf-parallel (expected on|off)\n\n", arg);
+    return -1;
+}
 
 void print_operand(Operand *op, int is_output) {
     if (is_output) {
@@ -104,6 +123,9 @@ void print_operand(Operand *op, int is_output) {
 }
 
 void print_instr(UnifiedInstr *u) {
+    if (debug_enabled) {
+        printf("idx:%d ", u->uidx);
+    }
     printf("%s", opcode_type_str[u->opc]);
     if (u->opc == call) {
         printf(" %s,", helper_str[u->operands[0].symbol]);
@@ -161,7 +183,7 @@ void print_instr(UnifiedInstr *u) {
     printf("\n");
 }
 
-void debug_print_instr(TcgContext *ctx, const char *msg) {
+void debug_print_instr(const TcgContext *ctx, const char *msg) {
     if (!debug_enabled) {
         return;
     }
@@ -211,6 +233,9 @@ void print_usage(const char *progname) {
     printf("  -x <count>    Override the number of XMM registers (cfg_xmm_count).\n");
     printf("                  Must be a non-negative integer. Default is %d\n", XMM_COUNT);
     printf("                  (the value of the XMM_COUNT compile-time macro).\n");
+    printf("  -cf-parallel on|off\n");
+    printf("                  Control the TCG CF_PARALLEL cflag. Default is on.\n");
+    printf("                  Currently: %s\n", g_cf_parallel ? "on" : "off");
     printf("  -h, --help    Show this help message and exit\n");
     printf("\n");
     printf("Arguments:\n");
@@ -267,6 +292,17 @@ int main(int argc, const char *argv[]) {
                 return 1;
             }
             cfg_xmm_count = (int)val;
+            i++;
+        } else if (strcmp(argv[i], "-cf-parallel") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Error: option '%s' requires an argument\n\n", argv[i]);
+                print_usage(argv[0]);
+                return 1;
+            }
+            if (set_cf_parallel(argv[i + 1]) != 0) {
+                print_usage(argv[0]);
+                return 1;
+            }
             i++;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_usage(argv[0]);

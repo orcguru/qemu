@@ -20,7 +20,7 @@ void register_xmm(uint64_t idx, uint64_t offset);
 void register_xmm_tmp(uint64_t offset);
 VecInfo lookup_vector(uint64_t offset, bool in_register);
 int handle_func(TcgContext *ctx, int is_external);
-void debug_print_instr(TcgContext *ctx, const char *msg);
+void debug_print_instr(const TcgContext *ctx, const char *msg);
 SlotInfo get_slot_for(TcgContext *ctx, SlotType type, uint16_t idx);
 
 UnifiedInstr *new_instr(TcgContext *ctx, uint8_t opc,

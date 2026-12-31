@@ -53,7 +53,7 @@ MAPPER_QEMUAOT_ENV_REG_MODE_TYPE LLVMGetQEMUAOTEnvRegMode(void);
 
 extern char *lineptr;
 int cfg_xmm_count = XMM_COUNT;
-void debug_print_instr(TcgContext *ctx, const char *msg) {}
+void debug_print_instr(const TcgContext *ctx, const char *msg) {}
 
 char *g_template_path = NULL;
 char *g_output_path = NULL;
@@ -66,6 +66,8 @@ static int g_qemu_aot_env_reg_aot = 0;
 static int g_stress_exception = 0;   /* default: disabled */
 /* Set by '-c' / '--counter': add -DHELPER_COUNTERS to helper-template clang */
 static int g_counter = 0;     /* default: disabled */
+/* Set by '-cf-parallel on|off' / QEMU_CF_PARALLEL; default: on */
+static int g_cf_parallel = 1;
 LLVMTargetMachineRef g_target_machine = NULL;
 LLVMModuleRef g_module = NULL;
 LLVMBuilderRef g_builder = NULL;
@@ -306,6 +308,67 @@ static int set_counter(const char *arg) {
 
 int get_counter_setting(void) {
     return g_counter;
+}
+
+/* -------------------------------------------------------------------------
+ * -cf-parallel on|off   (env: QEMU_CF_PARALLEL)
+ *
+ * Declares the TCG cflags context in which the input TCG IR was produced.
+ * Mirrors the option and the default (on) in linux-user/main.c.  Purely a
+ * mapper-side setting: nothing is passed to the helper-template clang.
+ * ------------------------------------------------------------------------- */
+
+/* Parse '-cf-parallel on|off'.  Returns 0 on success, -1 on error. */
+static int set_cf_parallel(const char *arg) {
+    if (arg && !g_ascii_strcasecmp(arg, "on")) {
+        g_cf_parallel = 1;
+        return 0;
+    }
+    if (arg && !g_ascii_strcasecmp(arg, "off")) {
+        g_cf_parallel = 0;
+        return 0;
+    }
+    fprintf(stderr, "Error: -cf-parallel expects on|off (got '%s')\n",
+            arg ? arg : "(null)");
+    return -1;
+}
+
+/* Query API for other translation units (same pattern as get_counter_setting). */
+int get_cf_parallel_setting(void) {
+    return g_cf_parallel;
+}
+
+/* Applied before getopt_long() so that the command line overrides the env. */
+static int apply_cf_parallel_env(void) {
+    const char *v = getenv("QEMU_CF_PARALLEL");
+    return (v && *v) ? set_cf_parallel(v) : 0;
+}
+
+/*
+ * QEMU's arg_table accepts the single-dash spelling "-cf-parallel on|off".
+ * getopt_long() would parse that as a short-option cluster starting with
+ * '-c' (the counter option), so rewrite those exact tokens to GNU long
+ * option form before parsing.  Only pointers in argv[] are replaced; no
+ * allocation and no free() needed (a static buffer backs the '=' form).
+ */
+static void normalize_cf_parallel_argv(int argc, char **argv) {
+    static char long_eq[256];
+    static const char *const singles[] = {"-cf-parallel", "-cf_parallel"};
+    for (int i = 0; i < argc; ++i) {
+        for (unsigned k = 0; k < sizeof(singles) / sizeof(singles[0]); ++k) {
+            size_t len = strlen(singles[k]);
+            if (!strcmp(argv[i], singles[k])) {
+                argv[i] = (char *)"--cf-parallel";
+                break;
+            }
+            if (!strncmp(argv[i], singles[k], len) && argv[i][len] == '=') {
+                snprintf(long_eq, sizeof(long_eq), "--cf-parallel=%s",
+                         argv[i] + len + 1);
+                argv[i] = long_eq;
+                break;
+            }
+        }
+    }
 }
 
 static inline void tbaa_tag(LLVMValueRef inst, const TBAA *t, TagType tag_ty) {
@@ -1228,11 +1291,17 @@ int handle_func(TcgContext *ctx, int is_external) {
 void print_usage(const char *progname) {
     fprintf(stderr,
             "Usage: %s [-c] [-d] [-t <arch>] [-v <kind>] "
-            "[--qemu-aot-env-reg=aot] [--stress-exception] [-h] <input.tir>\n", progname);
+            "[-cf-parallel on|off] [--qemu-aot-env-reg=aot] "
+            "[--stress-exception] [-h] <input.tir>\n", progname);
     fprintf(stderr, "  -c    Enable counter: adds -DHELPER_COUNTERS to the clang\n");
     fprintf(stderr, "        command for helper templates.  Default: disabled.\n");
     fprintf(stderr, "        Currently: %s.\n",
             g_counter ? "enabled" : "disabled");
+    fprintf(stderr, "  -cf-parallel on|off\n");
+    fprintf(stderr, "        Control the TCG CF_PARALLEL cflag.  Default: on.\n");
+    fprintf(stderr, "        Also accepts --cf-parallel=on|off and the\n");
+    fprintf(stderr, "        QEMU_CF_PARALLEL env var; the command line wins.\n");
+    fprintf(stderr, "        Currently: %s.\n", g_cf_parallel ? "on" : "off");
     fprintf(stderr, "  -d    Dump the mapped LLVM-IR module to stdout and exit without\n");
     fprintf(stderr, "        kicking off compilation (no passes, no object file)\n");
     fprintf(stderr, "  -t <arch>\n");
@@ -1485,16 +1554,28 @@ int main(int argc, char *argv[]) {
         OPT_QEMU_AOT_ENV_REG = 1000,
         OPT_STRESS_EXCEPTION,
         OPT_COUNTER,
+        OPT_CF_PARALLEL,
     };
     static const struct option long_options[] = {
         {"qemu-aot-env-reg", required_argument, NULL, OPT_QEMU_AOT_ENV_REG},
         {"stress-exception", optional_argument, NULL, OPT_STRESS_EXCEPTION},
         {"stress_exception", optional_argument, NULL, OPT_STRESS_EXCEPTION},
         {"counter",          optional_argument, NULL, OPT_COUNTER},
+        {"cf-parallel",      required_argument, NULL, OPT_CF_PARALLEL},
+        {"cf_parallel",      required_argument, NULL, OPT_CF_PARALLEL},
         {"help",             no_argument,       NULL, 'h'},
         {NULL,               0,                 NULL, 0}
     };
     if (argc < 1) {
+        print_usage(argv[0]);
+        rc = -1;
+        goto exit;
+    }
+    /* QEMU-style single-dash "-cf-parallel" must be rewritten before
+       getopt_long() sees it (otherwise '-c' would enable the counter). */
+    normalize_cf_parallel_argv(argc, argv);
+    /* Env first, command line second (getopt below) => CLI wins. */
+    if (apply_cf_parallel_env() != 0) {
         print_usage(argv[0]);
         rc = -1;
         goto exit;
@@ -1548,6 +1629,14 @@ int main(int argc, char *argv[]) {
             case OPT_COUNTER:
                 /* --counter[=on|off] */
                 if (set_counter(optarg) != 0) {
+                    print_usage(argv[0]);
+                    rc = -1;
+                    goto exit;
+                }
+                break;
+            case OPT_CF_PARALLEL:
+                /* -cf-parallel / --cf-parallel on|off */
+                if (set_cf_parallel(optarg) != 0) {
                     print_usage(argv[0]);
                     rc = -1;
                     goto exit;

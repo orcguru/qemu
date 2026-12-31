@@ -39,6 +39,14 @@ The x86 float_status probes emit, among others:
   QEMU_OFFSETOF_FLOAT_STATUS_<MEMBER>
   QEMU_OFFSETOF_CPUARCHSTATE_SSE_STATUS_<MEMBER>
 
+CPUState.exit_request (the bool that cpu_exit()/qemu_cpu_kick() use to ask a
+vCPU to leave generated code) is probed by default and emitted as integer
+literals:
+  QEMU_SIZEOF_CPUSTATE_EXIT_REQUEST
+  QEMU_OFFSETOF_CPUSTATE_EXIT_REQUEST
+The probe asserts the field really is bool (and therefore 1 byte); use
+--exit-request-field to override the designator and --no-exit-request to skip.
+
 Additional tentative-definition probes yield, for EVERY member of the
 QEMUAOT_AUX auxiliary structure at CPUState.neg.qemuaot_aux, the byte distance
 from that member to the start of CPUArchState (env):
@@ -110,6 +118,13 @@ AUX_DISTANCE_PROBE_PREFIX = PROBE_PREFIX + "aux_distance_"
 SSP_DISTANCE_DEFAULT_FIELD = (QEMUAOT_AUX_DEFAULT_PATH +
                               ".shadow_stack_pointer")
 SSP_DISTANCE_PROBE = PROBE_PREFIX + "distance_from_ssp_to_env"
+
+# CPUState.exit_request: bool flag set with store-release by cpu_exit() and
+# read with load-acquire by the owning vCPU thread.  Emitted as literals so
+# consumers (which include a different set of QEMU headers) can use #if.
+EXIT_REQUEST_DEFAULT_FIELD = "exit_request"
+EXIT_REQUEST_SIZE_PROBE = PROBE_PREFIX + "cpu_state_exit_request_size"
+EXIT_REQUEST_OFF_PROBE = PROBE_PREFIX + "cpu_state_exit_request_off"
 
 
 def distance_macro(member):
@@ -292,11 +307,28 @@ PROBE_TEMPLATE = """\
 """
 
 
-def build_probe(offsets, float_cfg=None, distance_probes=None):
+def build_probe(offsets, float_cfg=None, distance_probes=None,
+                exit_request_cfg=None):
     lines = [
         "char %sCPUState[sizeof(CPUState)];" % PROBE_PREFIX,
         "char %sCPUArchState[sizeof(CPUArchState)];" % PROBE_PREFIX,
     ]
+
+    if exit_request_cfg:
+        field = exit_request_cfg["field"]
+        lines += [
+            "",
+            "/* CPUState.%s (bool) */" % field,
+            "#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L",
+            "_Static_assert(_Generic(((CPUState *)0)->%s, bool: 1, default: 0),"
+            % field,
+            '               "CPUState.%s is not bool");' % field,
+            "#endif",
+            "typedef char qemu_cpu_state_exit_request_size_check["
+            "(sizeof(((CPUState *)0)->%s) == sizeof(bool)) ? 1 : -1];" % field,
+            "char %s[sizeof(((CPUState *)0)->%s)];" % (EXIT_REQUEST_SIZE_PROBE, field),
+            "char %s[offsetof(CPUState, %s) + 1u];" % (EXIT_REQUEST_OFF_PROBE, field),
+        ]
 
     for symbol, field in (distance_probes or []):
         lines.append("")
@@ -436,6 +468,13 @@ def main():
     ap.add_argument("--no-ssp-distance", dest="ssp_distance",
                     action="store_false", default=True,
                     help="skip only the legacy DISTANCE_FROM_SSP_TO_ENV alias")
+    ap.add_argument("--exit-request-field", default=EXIT_REQUEST_DEFAULT_FIELD,
+                    metavar="FIELD",
+                    help="member designator of the exit_request bool in "
+                         "CPUState (default: %s)" % EXIT_REQUEST_DEFAULT_FIELD)
+    ap.add_argument("--no-exit-request", dest="exit_request",
+                    action="store_false", default=True,
+                    help="skip QEMU_SIZEOF/QEMU_OFFSETOF_CPUSTATE_EXIT_REQUEST")
     ap.add_argument("--keep", action="store_true", help="keep the probe .c/.o")
     a = ap.parse_args()
 
@@ -510,6 +549,14 @@ def main():
             ssp_symbol = SSP_DISTANCE_PROBE
             distance_probes.append((ssp_symbol, ssp_field))
 
+    # --- CPUState.exit_request (bool) --------------------------------------
+    exit_request_cfg = None
+    if a.exit_request:
+        exit_request_cfg = {
+            "field": validate_c_field_path(a.exit_request_field.strip(),
+                                           "--exit-request-field"),
+        }
+
     src, args, cwd = pick_command(a.build_dir, a.target, a.from_source)
 
     tmpdir = tempfile.mkdtemp(prefix="qemu-sizes-") if a.keep else None
@@ -517,7 +564,7 @@ def main():
     probe_c = os.path.join(work, "probe.c")
     probe_o = os.path.join(work, "probe.o")
     with open(probe_c, "w") as f:
-        f.write(build_probe(offsets, float_cfg, distance_probes))
+        f.write(build_probe(offsets, float_cfg, distance_probes, exit_request_cfg))
 
     compile_probe(args, cwd, probe_c, probe_o)
     sizes = elf_symbol_sizes(probe_o)
@@ -534,6 +581,13 @@ def main():
     s_env = need(PROBE_PREFIX + "CPUArchState")
     aux_values = [(e[0], e[1], e[3], need(e[2]) - 1) for e in aux_entries]
     s_ssp_distance = (need(ssp_symbol) - 1) if ssp_symbol else None
+
+    exit_request_values = None
+    if exit_request_cfg:
+        exit_request_values = {
+            "size": need(EXIT_REQUEST_SIZE_PROBE),
+            "off": need(EXIT_REQUEST_OFF_PROBE) - 1,
+        }
 
     float_values = None
     if float_cfg:
@@ -570,6 +624,18 @@ def main():
         "#define QEMU_OFFSETOF_ENV_IN_ARCHCPU  QEMU_SIZEOF_CPUSTATE",
         "",
     ]
+    if exit_request_values:
+        lines += [
+            "/* CPUState.%s (bool): the exit_request flag.  Integer literals:"
+            % exit_request_cfg["field"],
+            " * consumers include this header with a different set of QEMU",
+            " * headers, so sizeof()/offsetof() expressions would be wrong. */",
+            "#define QEMU_SIZEOF_CPUSTATE_EXIT_REQUEST     %d"
+            % exit_request_values["size"],
+            "#define QEMU_OFFSETOF_CPUSTATE_EXIT_REQUEST  %d"
+            % exit_request_values["off"],
+            "",
+        ]
     if aux_values or s_ssp_distance is not None:
         lines += [
             "/* Byte distances from CPUState.%s.<member> to the start of" % aux_path,
@@ -650,6 +716,13 @@ def main():
     print("reused flags from : %s" % src)
     print("sizeof(CPUState)     = %d  (0x%x)" % (s_cs, s_cs))
     print("sizeof(CPUArchState) = %d  (0x%x)" % (s_env, s_env))
+    if exit_request_values:
+        print("sizeof(CPUState.%s) = %d  (0x%x)"
+              % (exit_request_cfg["field"], exit_request_values["size"],
+                 exit_request_values["size"]))
+        print("offsetof(CPUState, %s) = %d  (0x%x)"
+              % (exit_request_cfg["field"], exit_request_values["off"],
+                 exit_request_values["off"]))
     for member, field, macro, value in aux_values:
         print("%s = %d  (0x%x)" % (macro, value, value))
     if s_ssp_distance is not None:
