@@ -1,0 +1,15 @@
+i128_race: 2 threads, one 16-byte region, 60 seconds
+  region/backend       = pthread mutex + 16-byte memcpy (lock-based atomic, UNALIGNED-capable)
+  shared address       = 0x4c9b98
+  shared % 16          = 8  (UNALIGNED as required)
+  16-byte lock-free    = no
+  hardware probe: LOCK CMPXCHG16B on this UNALIGNED addr -> signal 11 (#GP), as expected
+  PAT_A = 0xaaaaaaaaaaaaaaaa1111111111111111
+  PAT_B = 0xbbbbbbbbbbbbbbbb2222222222222222
+  invariant: every 16-byte readback is PAT_A or PAT_B; any mixed half => FAIL
+  elapsed            = 60.001 s
+  atomic RMW/ops      = 71003136 (1.18 M/s)
+  validated readbacks = 284012544 (4.73 M/s)
+  thread 0: 35490816 loops, 141963264 readbacks, wrote PAT_A
+  thread 1: 35512320 loops, 142049280 readbacks, wrote PAT_B
+PASS

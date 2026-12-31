@@ -1,0 +1,106 @@
+CPUState Dumper plugin installed
+Registered vCPU exit callback
+qemu: uncaught target signal 11 (Segmentation fault) - core dumped
+
+=== Plugin Exit Summary ===
+Final CPUState available
+  Plugin Statistics:
+    x86_bb: 53521
+    x86_inst: 200080
+    call_default: 2701
+    call_qemuaot: 55063
+D   helper_syscall: 17
+D   helper_jit: 2651
+D   helper_atomic_cmpxchgo_le: 1
+D   helper_cpuid: 32
+Q   helper_punpckhdq_xmm: 2
+Q   helper_atomic_cmpxchgl_le: 2
+Q   helper_psrldq_xmm: 7
+Q   helper_atomic_xchgl_le: 2
+Q   helper_divq_EAX: 4
+Q   helper_divl_EAX: 5
+Q   helper_punpcklwd_xmm: 3
+Q   helper_punpckldq_xmm: 3
+Q   helper_idivq_EAX: 1
+Q   helper_atomic_xchgq_le: 4
+Q   helper_punpcklbw_xmm: 3
+Q   helper_punpcklqdq_xmm: 144
+Q   helper_pshufd_xmm: 3
+Q   helper_atomic_cmpxchgq_le: 2
+Q   helper_cc_compute_nz: 13
+Q   helper_cc_compute_all: 1274
+Q   helper_pslldq_xmm: 6
+===========================
+
+=== vCPU Exit Dump ===
+CPU Index: 2 is exiting
+  Plugin Statistics:
+    x86_bb: 5196315529
+    x86_inst: 16490888553
+    call_default: 114654315
+    call_qemuaot: 5798837903
+D   helper_syscall: 114619628
+D   helper_jit: 34687
+Q   helper_atomic_fetch_addl_le: 1
+Q   helper_atomic_cmpxchgl_le: 177561601
+Q   helper_atomic_xchgl_le: 247364484
+Q   helper_atomic_or_fetchl_le: 1
+Q   helper_punpcklqdq_xmm: 1
+Q   helper_cc_compute_nz: 177596283
+Q   helper_cc_compute_all: 3
+======================
+
+=== vCPU Exit Dump ===
+CPU Index: 1 is exiting
+  Plugin Statistics:
+    x86_bb: 5210178168
+    x86_inst: 16574299543
+    call_default: 114568924
+    call_qemuaot: 5812970041
+D   helper_syscall: 114534258
+D   helper_jit: 34666
+Q   helper_atomic_fetch_addl_le: 1
+Q   helper_atomic_cmpxchgl_le: 177454081
+Q   helper_atomic_xchgl_le: 247849044
+Q   helper_atomic_or_fetchl_le: 1
+Q   helper_punpcklqdq_xmm: 1
+Q   helper_cc_compute_nz: 177488742
+Q   helper_cc_compute_all: 3
+======================
+
+=== Plugin Exit Summary ===
+Final CPUState available
+  Plugin Statistics:
+    x86_bb: 57001
+    x86_inst: 216261
+    call_default: 2855
+    call_qemuaot: 58771
+D   helper_fnstcw: 3
+D   helper_syscall: 34
+D   helper_jit: 2786
+D   helper_cpuid: 32
+Q   helper_punpckhdq_xmm: 2
+Q   helper_atomic_cmpxchgl_le: 35
+Q   helper_cvtsq2sd: 4
+Q   helper_psrldq_xmm: 7
+Q   helper_atomic_fetch_orl_le: 2
+Q   helper_cc_compute_c: 16
+Q   helper_atomic_xchgl_le: 31
+Q   helper_divq_EAX: 7
+Q   helper_divl_EAX: 5
+Q   helper_punpcklwd_xmm: 7
+Q   helper_punpckldq_xmm: 3
+Q   helper_idivq_EAX: 1
+Q   helper_atomic_xchgq_le: 9
+Q   helper_punpcklbw_xmm: 7
+Q   helper_punpcklqdq_xmm: 159
+Q   helper_atomic_add_fetchl_le: 2
+Q   helper_pshufd_xmm: 7
+Q   helper_atomic_cmpxchgq_le: 9
+Q   helper_ucomisd: 6
+Q   helper_divsd: 5
+Q   helper_addsd: 1
+Q   helper_cc_compute_nz: 70
+Q   helper_cc_compute_all: 1299
+Q   helper_pslldq_xmm: 6
+===========================
