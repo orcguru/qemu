@@ -1832,17 +1832,21 @@ test-misc: $(TCG_MAPPER)
 # `file`. Each has TWO expectation files:
 #   <name>.exp.out      stdout must be IDENTICAL to it (diff -u)
 #   <name>.exp.counter  its "x86_inst" count vs the one in stderr may differ
-#                       by AT MOST 20% (relative to the .exp.counter value)
+#                       by AT MOST 10% (relative to the .exp.counter value)
 # X86_STDOUT_FILTER= applies one command to both stdout sides first if
 # normalisation is ever needed, e.g.
 #   make x86_64-linux-user-case-hello_world_static 'X86_STDOUT_FILTER=sed -e /^$/d'
-# Some guests print per-run statistics (loop counts, throughput, elapsed time)
-# that legitimately change every run. On lines matching
-# X86_STDOUT_NUMERIC_LINES (an ERE), every numeric token is replaced by
+# By DEFAULT stdout is compared byte-for-byte (after X86_STDOUT_FILTER, if any).
+# Only a few guests print per-run statistics (loop counts, throughput, elapsed
+# time) that legitimately change every run; those cases OPT IN with
+#   X86_STDOUT_NUMERIC_LINES_<casename> ?= <ERE>
+# On matching lines every numeric token is replaced by
 # X86_STDOUT_NUMERIC_TOKEN on BOTH sides before the diff. All non-numeric text
 # (labels, units, PAT_A/PAT_B, PASS/FAIL, number of tokens, line order) is still
 # compared exactly, so a missing/extra field or a changed verdict still FAILs.
-# Set X86_STDOUT_NUMERIC_LINES= to compare raw bytes again.
+# X86_STDOUT_NUMERIC_LINES=<ERE> on the command line applies ONE ERE to ALL
+# cases (overrides the per-case settings); setting it empty restores exact
+# matching even for opt-in cases.
 # Only the x86_inst number is read from <name>.exp.counter; other lines there
 # are informational and are not diffed.
 #
@@ -1906,10 +1910,13 @@ X86_STDOUT_FILTER ?=
 
 # Volatile statistics lines (awk ERE, matched against the whole line). Only
 # decimal/hex numeric tokens on these lines are masked; everything else on the
-# line stays significant. Override to add/remove line families, e.g.
-#   make x86_64-linux-user-case-<name> \
-#     'X86_STDOUT_NUMERIC_LINES=^[[:space:]]*(elapsed|atomic RMW/ops|thread [0-9]+:)'
-X86_STDOUT_NUMERIC_LINES ?= ^[[:space:]]*(elapsed[[:space:]]*=|atomic[[:space:]]+RMW/ops[[:space:]]*=|validated[[:space:]]+readbacks[[:space:]]*=|thread[[:space:]]+[0-9]+:)
+# line stays significant. X86_STDOUT_NUMERIC_LINES is intentionally left
+# UNDEFINED here: undefined => consult X86_STDOUT_NUMERIC_LINES_<case>, and a
+# case without such a variable gets exact matching. Defining it (even empty,
+# e.g. on the command line) overrides ALL per-case settings.
+#
+# Per-case opt-in; add one line per noisy guest:
+X86_STDOUT_NUMERIC_LINES_i128_race ?= ^[[:space:]]*(elapsed[[:space:]]*=|atomic[[:space:]]+RMW/ops[[:space:]]*=|validated[[:space:]]+readbacks[[:space:]]*=|thread[[:space:]]+[0-9]+:)
 X86_STDOUT_NUMERIC_TOKEN ?= <NUM>
 
 BISECT_N       ?= 0
@@ -2095,12 +2102,12 @@ cd "$$name.tir.splits" || exit 1; \
 	else \
 		delta=$$((exp_inst - act_inst)); \
 	fi; \
-	if [ $$((delta * 20)) -gt $$exp_inst ]; then \
-		echo "FAIL: $$bin (x86_inst differs by more than 20%: .exp.counter=$$exp_inst stderr=$$act_inst, delta=$$delta)"; \
+	if [ $$((delta * 10)) -gt $$exp_inst ]; then \
+		echo "FAIL: $$bin (x86_inst differs by more than 10%: .exp.counter=$$exp_inst stderr=$$act_inst, delta=$$delta)"; \
 		echo "       stderr tail:"; tail -n 20 stderr; \
 		exit 1; \
 	fi; \
-	echo "    x86_inst: .exp.counter=$$exp_inst stderr=$$act_inst (within 20%)"; \
+	echo "    x86_inst: .exp.counter=$$exp_inst stderr=$$act_inst (within 10%)"; \
 	if [ -n "$(value X86_STDOUT_FILTER)" ]; then \
 		$(value X86_STDOUT_FILTER) < "$$exp_out" > exp.norm; \
 		$(value X86_STDOUT_FILTER) < stdout > stdout.norm; \
@@ -2110,8 +2117,9 @@ cd "$$name.tir.splits" || exit 1; \
 		want="$$exp_out"; got="stdout"; \
 		lbl_want="$$exp_out"; lbl_got="stdout"; \
 	fi; \
-	if [ -n "$(strip $(X86_STDOUT_NUMERIC_LINES))" ]; then \
-		awk -v npat="$(X86_STDOUT_NUMERIC_LINES)" -v tok="$(X86_STDOUT_NUMERIC_TOKEN)" ' \
+	numeric_lines="$(if $(filter undefined,$(origin X86_STDOUT_NUMERIC_LINES)),$(X86_STDOUT_NUMERIC_LINES_$*),$(X86_STDOUT_NUMERIC_LINES))"; \
+	if [ -n "$$numeric_lines" ]; then \
+		awk -v npat="$$numeric_lines" -v tok="$(X86_STDOUT_NUMERIC_TOKEN)" ' \
 			$$0 ~ npat { \
 				line=$$0; \
 				gsub(/0[xX][0-9a-fA-F]+/, tok, line); \
@@ -2120,7 +2128,7 @@ cd "$$name.tir.splits" || exit 1; \
 			} \
 			{ print } \
 		' < "$$want" > exp.chk; \
-		awk -v npat="$(X86_STDOUT_NUMERIC_LINES)" -v tok="$(X86_STDOUT_NUMERIC_TOKEN)" ' \
+		awk -v npat="$$numeric_lines" -v tok="$(X86_STDOUT_NUMERIC_TOKEN)" ' \
 			$$0 ~ npat { \
 				line=$$0; \
 				gsub(/0[xX][0-9a-fA-F]+/, tok, line); \
@@ -2131,7 +2139,7 @@ cd "$$name.tir.splits" || exit 1; \
 		' < "$$got" > stdout.chk; \
 		want="exp.chk"; got="stdout.chk"; \
 		lbl_want="$$lbl_want, numeric-normalised"; lbl_got="$$lbl_got, numeric-normalised"; \
-		echo "       stdout numeric normalisation: $(X86_STDOUT_NUMERIC_TOKEN) on lines matching $(X86_STDOUT_NUMERIC_LINES)"; \
+		echo "       stdout numeric normalisation: $(X86_STDOUT_NUMERIC_TOKEN) on lines matching $$numeric_lines"; \
 	fi; \
 	if diff -u --label "$$lbl_want" --label "$$lbl_got" "$$want" "$$got" > stdout.diff; then \
 		echo "PASS: $$bin"; \
