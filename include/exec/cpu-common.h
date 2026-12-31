@@ -261,4 +261,8 @@ static inline CPUState *env_cpu(CPUArchState *env)
     return (CPUState *)env_cpu_const(env);
 }
 
+#ifdef AOT
+bool qemu_exclusive_pending(void);
+#endif
+
 #endif /* CPU_COMMON_H */

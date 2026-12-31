@@ -230,9 +230,47 @@ target_ulong HELPER(rdpid)(CPUX86State *env)
 
 #ifdef AOT
 #include "tcg/tcg-aot.h"
+#include "qemu/osdep.h"
+#include "hw/core/cpu.h"
+#include "exec/cpu-common.h"
 
+/*
+ * aot_pause_for_exit_request:
+ * Called ONLY from trampoline_aot_pause (default CC), after the AOT chain
+ * observed cpu->exit_request with a load-acquire.  We are still "running"
+ * from QEMU's point of view.
+ *
+ * Returns  -> the chain may resume at the saved continuation (Mode A).
+ * Doesn't return -> cpu_loop_exit_noexc() unwound to cpu_exec (Mode B).
+ */
 void helper_aot_park(CPUX86State *env) {
+    CPUState *cpu = env_cpu(env);
+    bool had_exclusive = qemu_exclusive_pending();   /* read BEFORE cpu_exec_end */
 
+    cpu_exec_end(cpu);          /* pay has_waiter debt, signal exclusive_cond */
+
+    if (!had_exclusive) {
+        cpu_loop_exit_noexc(cpu);      /* noreturn: qemu_wait_io_event() ->
+                                          process_queued_cpu_work() */
+    }
+
+    cpu_exec_start(cpu);        /* blocks on exclusive_resume until end_exclusive */
+
+    /* Consume the note-to-self; late kicks are caught by the next checkpoint. */
+    qatomic_xchg(&cpu->exit_request, false);
+
+    /* Still handle things that do NOT re-set exit_request.  These are
+     * conservative "maybe" reads: a false positive only costs one extra
+     * cpu_exec loop iteration. */
+    if (unlikely(cpu->stop || cpu->halted)) {
+        cpu_loop_exit_noexc(cpu);      /* noreturn */
+    }
+#ifndef CONFIG_USER_ONLY
+    if (qatomic_read(&cpu->interrupt_request)) {
+        cpu_loop_exit_noexc(cpu);      /* noreturn */
+    }
+#endif
+    /* return -> trampoline tails to <continuation> */
 }
 
 void register_for_aot_helper(const char *name, uint64_t addr, const char *ret_type);

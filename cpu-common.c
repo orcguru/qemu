@@ -34,6 +34,13 @@ static QemuCond qemu_work_cond;
  */
 static int pending_cpus;
 
+#ifdef AOT
+bool qemu_exclusive_pending(void)
+{
+    return qatomic_read(&pending_cpus) != 0;
+}
+#endif
+
 void qemu_init_cpu_list(void)
 {
     /* This is needed because qemu_init_cpu_list is also called by the
